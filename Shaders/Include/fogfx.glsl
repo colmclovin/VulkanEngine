@@ -3,21 +3,23 @@
 
 #include "noise.glsl"
 
-const vec3 FOG_COLOR = vec3(0.78, 0.82, 0.88);
+// Ground-level fog-of-war tint for lit surfaces. The pillowy clouds themselves are drawn by fog_layer.frag;
+// this covers anything that rises above that cloud slab (hills, mountain slopes) and dims explored ground.
+const vec3 FOG_LIGHT  = vec3(0.92, 0.94, 0.98);
+const vec3 FOG_SHADOW = vec3(0.62, 0.68, 0.80);
 
-vec3 applyFog(vec3 lit, vec3 worldPos, float f, float time) {
-    vec2 p = worldPos.xz * 0.045 + vec2(time * 0.15, time * 0.10);
-    vec2 warp = vec2(fbm(p + 3.1, 2, 1.0, 2.0, 0.5), fbm(p + 7.7, 2, 1.0, 2.0, 0.5));
-    float cloud = fbm(p + warp * 0.8, 4, 1.0, 2.0, 0.5) * 0.5 + 0.5;
-
+// fogColor: what fully unexplored surfaces turn into
+vec3 applyFogColored(vec3 lit, float f, vec3 fogColor) {
     float unexplored = 1.0 - smoothstep(0.0, 0.5, f);
     float explored   = 1.0 - smoothstep(0.5, 1.0, f);
 
-    float edge = 4.0 * unexplored * (1.0 - unexplored);   // 0 when fully clear or fully fogged, 1 at the edge
-    float density = smoothstep(0.25, 0.75, unexplored + (cloud - 0.5) * 0.9 * edge);
     vec3 gray = vec3(dot(lit, vec3(0.299, 0.587, 0.114)));
-    vec3 col = mix(lit, mix(gray, lit, 0.4), explored) * mix(1.0, 0.8, explored);   // desaturate and dim slightly
-    return mix(col, FOG_COLOR * (0.8 + 0.2 * cloud), density);
+    vec3 col = mix(lit, mix(gray, lit, 0.4), explored) * mix(1.0, 0.8, explored);   // explored: desaturate and dim
+    return mix(col, fogColor, smoothstep(0.3, 0.7, unexplored));
+}
+
+vec3 applyFog(vec3 lit, vec3 worldPos, float f, float time) {
+    return applyFogColored(lit, f, mix(FOG_SHADOW, FOG_LIGHT, 0.5));
 }
 
 #endif

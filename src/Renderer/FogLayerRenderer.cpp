@@ -1,6 +1,7 @@
 #include "FogLayerRenderer.h"
 #include "../Engine/VulkanEngine.h" // adjust path
 #include "../Rendering/FogTexture.h"
+#include <cmath>
 #include <stdexcept>
 
 void FogLayerRenderer::Init(FogTexture *fogTex) {
@@ -62,8 +63,8 @@ void FogLayerRenderer::Init(FogTexture *fogTex) {
     w[1].pBufferInfo = &buf;
     vkUpdateDescriptorSets(device, 2, w, 0, nullptr);
 
-    // Pipeline layout: one set, push constants (mat4 + vec4 = 80 bytes) for vertex and fragment
-    VkPushConstantRange pr{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80 };
+    // Pipeline layout: one set, push constants (CloudPush) for vertex and fragment
+    VkPushConstantRange pr{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(CloudPush) };
     VkPipelineLayoutCreateInfo pli{};
     pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pli.setLayoutCount = 1;
@@ -167,7 +168,8 @@ void FogLayerRenderer::Init(FogTexture *fogTex) {
     vkDestroyShaderModule(device, vm, nullptr);
 } // end of Init
 
-void FogLayerRenderer::Record(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
+void FogLayerRenderer::Record(VkCommandBuffer cmd, const glm::mat4 &viewProj, glm::vec3 cameraEye,
+                              glm::vec3 sunDir, glm::vec3 sunColor, float ambient) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout, 0, 1, &m_Set, 0, nullptr);
 
@@ -177,16 +179,12 @@ void FogLayerRenderer::Record(VkCommandBuffer cmd, const glm::mat4 &viewProj) {
     VkRect2D scissor{ { 0, 0 }, extent };
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    const float heights[3] = { 4.0f, 9.0f, 15.0f }; // tune to your terrain's height range
-    for (int i = 0; i < 3; i++) {
-        struct {
-            glm::mat4 vp;
-            glm::vec4 layer;
-        } pc{ viewProj, glm::vec4(heights[i], 0.0f, (float)i, 0.0f) };
-        vkCmdPushConstants(cmd, m_Layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(pc), &pc);
-        vkCmdDraw(cmd, 4, 1, 0, 0);
-    }
+    // The shader marches down from the slab's top, so it has to stay below the camera (matters when zoomed right in)
+    float thickness = glm::clamp(cameraEye.y - 1.0f - CLOUD_BASE, 2.0f, CLOUD_THICKNESS);
+
+    CloudPush pc{ viewProj, glm::vec4(cameraEye, CLOUD_BASE), glm::vec4(sunDir, thickness), glm::vec4(sunColor, ambient) };
+    vkCmdPushConstants(cmd, m_Layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 4, 1, 0, 0);
 }
 void FogLayerRenderer::Shutdown() {
     VkDevice device = m_Engine->GetDevice();

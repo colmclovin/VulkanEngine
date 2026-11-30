@@ -135,32 +135,45 @@ namespace GpuNoiseMatch {
         float aridity = GetAridity(worldX, worldZ, seed);
         return DetermineClimateBiome(latitude, aridity);
     }
+    // ---- Height tuning. MUST match the same constants in Shaders/Include/terrain.glsl ----
+    constexpr float GENTLE_FREQUENCY = 0.004f;
+    constexpr float GENTLE_DETAIL_FREQUENCY = 0.035f;
+    constexpr float GENTLE_DETAIL_HEIGHT = 0.2f;
+    constexpr float RUGGED_FREQUENCY = 0.012f;
+    constexpr float MOUNTAIN_FREQUENCY = 0.005f;
+    constexpr float MOUNTAIN_ROUGHNESS = 4.0f;
+
     float GetBiomeHeightScale(int biomeId) {
-        if (biomeId == BIOME_PLAINS)    return 2.5f;
-        if (biomeId == BIOME_DESERT)    return 2.0f;
-        if (biomeId == BIOME_TUNDRA)    return 3.0f;
-        if (biomeId == BIOME_HILLS)     return 6.0f;
-        if (biomeId == BIOME_MOUNTAINS) return 12.0f;
+        if (biomeId == BIOME_PLAINS)    return 3.0f;
+        if (biomeId == BIOME_DESERT)    return 2.5f;
+        if (biomeId == BIOME_TUNDRA)    return 3.5f;
+        if (biomeId == BIOME_HILLS)     return 7.0f;
+        if (biomeId == BIOME_MOUNTAINS) return 110.0f;
         if (biomeId == BIOME_LAKE)      return 1.0f;
         return 1.0f;
     }
 
+    // Exact port of terrain.glsl's sampleRawHeightForBiome
     float SampleRawHeightForBiome(float worldX, float worldZ, int biomeId, float seed) {
         float heightScale = GetBiomeHeightScale(biomeId);
+        glm::vec2 p(worldX, worldZ);
 
-        if (biomeId == BIOME_HILLS || biomeId == BIOME_MOUNTAINS) {
-            float seedOffset = HashSeed(seed + 3000.0f);
-            float n = Fbm(glm::vec2(worldX, worldZ) * 0.012f + glm::vec2(seedOffset), 5, 1.0f, 2.0f, 0.5f);
+        if (biomeId == BIOME_MOUNTAINS) {
+            float ridge = RidgedNoise(p * MOUNTAIN_FREQUENCY + glm::vec2(HashSeed(seed + 5000.0f)), 3, 1.0f, 2.0f, 0.45f);
+            float rough = Fbm(p * RUGGED_FREQUENCY + glm::vec2(HashSeed(seed + 3000.0f)), 5, 1.0f, 2.0f, 0.5f);
+            return ridge * heightScale + rough * MOUNTAIN_ROUGHNESS;
+        }
+        if (biomeId == BIOME_HILLS) {
+            float n = Fbm(p * RUGGED_FREQUENCY + glm::vec2(HashSeed(seed + 3000.0f)), 5, 1.0f, 2.0f, 0.5f);
             return n * heightScale;
         }
         if (biomeId == BIOME_LAKE) {
-            float seedOffset = HashSeed(seed + 4000.0f);
-            float n = SimplexNoise2D(glm::vec2(worldX, worldZ) * 0.01f + glm::vec2(seedOffset));
+            float n = SimplexNoise2D(p * 0.01f + glm::vec2(HashSeed(seed + 4000.0f)));
             return -heightScale + n * 0.3f;
         }
-        float seedOffset = HashSeed(seed + 1000.0f);
-        float n = Fbm(glm::vec2(worldX, worldZ) * 0.012f + glm::vec2(seedOffset), 4, 1.0f, 2.0f, 0.5f);
-        return n * heightScale;
+        float swell = Fbm(p * GENTLE_FREQUENCY + glm::vec2(HashSeed(seed + 1000.0f)), 3, 1.0f, 2.0f, 0.5f);
+        float detail = SimplexNoise2D(p * GENTLE_DETAIL_FREQUENCY + glm::vec2(HashSeed(seed + 6000.0f)));
+        return swell * heightScale + detail * GENTLE_DETAIL_HEIGHT;
     }
 
     static float SmoothStepGpu(float edge0, float edge1, float x) {

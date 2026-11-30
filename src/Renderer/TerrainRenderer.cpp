@@ -115,7 +115,7 @@ void TerrainRenderer::CreateGraphicsPipeline() {
     bindings[2].binding = 2;
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[2].descriptorCount = 1;
-    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT; // vertex sinks unexplored ground
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -136,9 +136,9 @@ void TerrainRenderer::CreateGraphicsPipeline() {
 
 
     VkPushConstantRange fogRange{};
-    fogRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    fogRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     fogRange.offset = 0;
-    fogRange.size = 16; // vec2 origin + float invSize + float pad
+    fogRange.size = sizeof(FogPush);
 
 
 
@@ -343,15 +343,13 @@ void TerrainRenderer::RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& 
     vkCmdBindIndexBuffer(commandBuffer, m_Pool.GetIndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
 
-    struct FogPush {
-        glm::vec2 origin;
-        float invSize;
-        float pad;
-    } fogPC;
+    FogPush fogPC;
     fogPC.origin = m_FogTexture->GetOrigin();
     fogPC.invSize = m_FogTexture->GetInvWorldSize();
-    fogPC.pad = m_FogTexture->GetTime();
-    vkCmdPushConstants(commandBuffer, m_PipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(fogPC), &fogPC);
+    fogPC.time = m_FogTexture->GetTime();
+    fogPC.floorY = m_FogFloor;
+    vkCmdPushConstants(commandBuffer, m_PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(fogPC), &fogPC);
 
 
     vkCmdDrawIndexedIndirectCount(commandBuffer, m_Culler.GetDrawCommandBuffer(), 0,

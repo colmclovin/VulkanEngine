@@ -43,6 +43,7 @@ void main() {
     vec3 litColor = texColor.rgb * lighting.sunColor.rgb * (ambient + diffuse * 0.8);
 
     float f = texture(fogMap, (fragWorldPos.xz - fogUbo.fog.xy) * fogUbo.fog.z).r;
+    if (f < 0.2) discard;   // unexplored: hidden under the fog-of-war clouds
     litColor = applyFog(litColor, fragWorldPos, f, fogUbo.fog.w);
 
     outColor = vec4(litColor, texColor.a);

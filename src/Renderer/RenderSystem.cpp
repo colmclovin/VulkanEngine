@@ -176,13 +176,15 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
 
     m_TerrainRenderer->ProcessPendingFrees();
     m_TreeRenderer->ProcessPendingFrees();
+    m_TerrainRenderer->SetFogFloor(FogLayerRenderer::GetGroundFloor());
     m_TerrainRenderer->RecordDraw(m_Engine->GetCurrentCommandBuffer(), camera, dayNightCycle, lightSpaceMatrix, activeLights, settings.wireframeMode);   // CHANGED — RecordDraw, not Render
   
     m_TreeRenderer->RecordDraw(m_Engine->GetCurrentCommandBuffer(), camera, dayNightCycle, lightSpaceMatrix, activeLights);   // confirm this is also present
     m_MeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
     m_SkinnedMeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
 
-    m_FogLayerRenderer->Record(m_Engine->GetCurrentCommandBuffer(), proj * view);
+    m_FogLayerRenderer->Record(m_Engine->GetCurrentCommandBuffer(), proj * view, camera.GetEyePosition(),
+                               dayNightCycle.GetSunDirection(), dayNightCycle.GetSunColor(), dayNightCycle.GetAmbientIntensity());
 
     m_QuadRenderer->Render(registry);
 

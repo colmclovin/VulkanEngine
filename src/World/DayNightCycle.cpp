@@ -12,12 +12,13 @@ void DayNightCycle::Update(float deltaTime) {
 
 glm::vec3 DayNightCycle::GetSunDirection() const {
 	float angle = m_TimeOfDay * glm::two_pi<float>() - glm::half_pi<float>();
-    // Sun arcs across the sky rising in one direction, setting in the opposite —
-    // both a horizontal axis (X) and height (Y) vary together, producing a true overhead arc.
+    // Sun rises in +X and sets in -X. The arc is tilted toward +Z so it peaks at about 55 degrees instead of
+    // straight overhead: an overhead sun lights every gentle slope the same and the terrain reads as flat.
+    constexpr float ARC_TILT = glm::radians(35.0f);
     float height = sin(angle);
     float horizontal = cos(angle);
 
-    return glm::normalize(glm::vec3(horizontal, height, 0.0f)); // sweeps across X, not fixed at 0
+    return glm::normalize(glm::vec3(horizontal, height * std::cos(ARC_TILT), height * std::sin(ARC_TILT)));
 }
 
 

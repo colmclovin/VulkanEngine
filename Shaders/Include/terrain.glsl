@@ -15,12 +15,21 @@ vec3 getBiomeColor(int biomeId) {
     return vec3(1.0, 0.0, 1.0);
 }
 
+// ---- Height tuning. MUST match the same constants in src/Utils/GpuNoiseMatch.cpp ----
+const float GENTLE_FREQUENCY = 0.004;         // plains/desert/tundra: broad swells (~250 unit wavelength)
+const float GENTLE_DETAIL_FREQUENCY = 0.035;  // small bumps on top (~30 units)
+const float GENTLE_DETAIL_HEIGHT = 0.2;
+const float RUGGED_FREQUENCY = 0.012;         // hills, and the rough surface of mountains
+const float MOUNTAIN_FREQUENCY = 0.005;       // ridgelines (~200 units between ridges)
+const float MOUNTAIN_ROUGHNESS = 4.0;
+
+// Plains/Desert/Tundra/Hills: amplitude of the noise. Mountains: peak height of the ridges. Lake: depth.
 float getBiomeHeightScale(int biomeId) {
-    if (biomeId == BIOME_PLAINS)    return 2.5;
-    if (biomeId == BIOME_DESERT)    return 2.0;
-    if (biomeId == BIOME_TUNDRA)    return 3.0;
-    if (biomeId == BIOME_HILLS)     return 6.0;
-    if (biomeId == BIOME_MOUNTAINS) return 12.0;
+    if (biomeId == BIOME_PLAINS)    return 3.0;
+    if (biomeId == BIOME_DESERT)    return 2.5;
+    if (biomeId == BIOME_TUNDRA)    return 3.5;
+    if (biomeId == BIOME_HILLS)     return 7.0;
+    if (biomeId == BIOME_MOUNTAINS) return 110.0;
     if (biomeId == BIOME_LAKE)      return 1.0;
     return 1.0;
 }
@@ -28,23 +37,28 @@ float smoothStepGLSL(float edge0, float edge1, float x) {
     float t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
 }
-// heightStyle: 0=Gentle (Plains/Desert/Tundra), 1=Rugged (Hills/Mountains), 2=Carved (Lake)
 float sampleRawHeightForBiome(float worldX, float worldZ, int biomeId, float seed) {
     float heightScale = getBiomeHeightScale(biomeId);
+    vec2 p = vec2(worldX, worldZ);
 
-    if (biomeId == BIOME_HILLS || biomeId == BIOME_MOUNTAINS) {
-        float seedOffset = hashSeed(seed + 3000.0);
-        float n = fbm(vec2(worldX, worldZ) * 0.012 + vec2(seedOffset), 5, 1.0, 2.0, 0.5);
+    if (biomeId == BIOME_MOUNTAINS) {
+        // Ridged noise makes sharp ridgelines and tall peaks; fbm on top keeps the slopes rough
+        float ridge = ridgedNoise(p * MOUNTAIN_FREQUENCY + vec2(hashSeed(seed + 5000.0)), 3, 1.0, 2.0, 0.45);
+        float rough = fbm(p * RUGGED_FREQUENCY + vec2(hashSeed(seed + 3000.0)), 5, 1.0, 2.0, 0.5);
+        return ridge * heightScale + rough * MOUNTAIN_ROUGHNESS;
+    }
+    if (biomeId == BIOME_HILLS) {
+        float n = fbm(p * RUGGED_FREQUENCY + vec2(hashSeed(seed + 3000.0)), 5, 1.0, 2.0, 0.5);
         return n * heightScale;
     }
     if (biomeId == BIOME_LAKE) {
-        float seedOffset = hashSeed(seed + 4000.0);
-        float n = simplexNoise2D(vec2(worldX, worldZ) * 0.01 + vec2(seedOffset));
+        float n = simplexNoise2D(p * 0.01 + vec2(hashSeed(seed + 4000.0)));
         return -heightScale + n * 0.3;
     }
-    float seedOffset = hashSeed(seed + 1000.0);
-    float n = fbm(vec2(worldX, worldZ) * 0.012 + vec2(seedOffset), 4, 1.0, 2.0, 0.5);
-    return n * heightScale;
+    // Gentle: low-frequency rolling ground plus a faint small-scale bump
+    float swell = fbm(p * GENTLE_FREQUENCY + vec2(hashSeed(seed + 1000.0)), 3, 1.0, 2.0, 0.5);
+    float detail = simplexNoise2D(p * GENTLE_DETAIL_FREQUENCY + vec2(hashSeed(seed + 6000.0)));
+    return swell * heightScale + detail * GENTLE_DETAIL_HEIGHT;
 }
 
 void sampleBiomeWeights(float worldX, float worldZ, float seed, out float weights[6]) {

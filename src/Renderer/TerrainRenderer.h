@@ -34,9 +34,20 @@ public:
     void Render(VkCommandBuffer commandBuffer, const Camera3D& camera, DayNightCycle& dayNightCycle,
         const glm::mat4& lightSpaceMatrix, const std::vector<PointLight>& activeLights, bool wireframe);
     void RecordCullingPass(VkCommandBuffer commandBuffer, const Frustum& frustum);
+    // Height unexplored ground is pulled down to, so it sits under the fog-of-war clouds
+    void SetFogFloor(float y) { m_FogFloor = y; }
     void RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& camera, DayNightCycle& dayNightCycle,
         const glm::mat4& lightSpaceMatrix, const std::vector<PointLight>& activeLights, bool wireframe);
 private:
+    // Must match the push block in terrain.vert/.frag
+    struct FogPush {
+        glm::vec2 origin;
+        float invSize;
+        float time;
+        float floorY;
+    };
+    float m_FogFloor = -100.0f;
+
     void CreateGraphicsPipeline();
 
     VulkanEngine* m_Engine;

@@ -1,5 +1,6 @@
 // ChunkManager.cpp
 #include "ChunkManager.h"
+#include <algorithm>
 #include <unordered_set>
 #include "ChunkGenerator.h"
 #include "../Renderer/TerrainRenderer.h"
@@ -14,7 +15,6 @@ namespace {
     constexpr float BASELINE_ISO_DISTANCE = 20.0f; // camera distance at which the load radius is 1x
     constexpr float BEHIND_RADIUS_FRACTION = 0.35f; // chunks behind the camera load out to 35% of the radius
     constexpr size_t MAX_DEPLETION_ENTRIES = 4;    // must match depletionEntries[] in chunk_generate_pass1.comp
-    constexpr float CHUNK_BOUNDS_RADIUS = ChunkManager::CHUNK_WORLD_SIZE * 0.75f;
 
     // Chunks within a radius of center that's full-size in front of the camera and shrinks behind it,
     // all scaled up by zoomFactor.
@@ -39,8 +39,25 @@ namespace {
         return desired;
     }
 
-    glm::vec3 ChunkBoundsCenter(ChunkCoord coord) {
-        return glm::vec3((coord.x + 0.5f) * ChunkManager::CHUNK_WORLD_SIZE, 0.0f, (coord.z + 0.5f) * ChunkManager::CHUNK_WORLD_SIZE);
+    // Culling sphere (xyz center, w radius) around a chunk's terrain and trees. Full height sampling is far
+    // too slow to run for every chunk streamed in, so this only checks the elevation trigger (3 noise
+    // lookups) at the corners and center, and picks a conservative height band from it. The trigger
+    // changes very slowly, so a chunk below the hills/mountains thresholds can't contain either.
+    // Height bands include room for trees (~6 units) and must cover the ranges in terrain.glsl.
+    glm::vec4 ChunkBoundingSphere(ChunkCoord coord, float seed) {
+        const float size = ChunkManager::CHUNK_WORLD_SIZE;
+        float maxTrigger = 0.0f;
+        for (int iz = 0; iz <= 2; iz += 2)
+            for (int ix = 0; ix <= 2; ix += 2)
+                maxTrigger = std::max(maxTrigger, GpuNoiseMatch::GetElevationTrigger((coord.x + ix * 0.5f) * size, (coord.z + iz * 0.5f) * size, seed));
+        maxTrigger = std::max(maxTrigger, GpuNoiseMatch::GetElevationTrigger((coord.x + 0.5f) * size, (coord.z + 0.5f) * size, seed));
+
+        float minY, maxY;
+        if (maxTrigger < 0.22f)      { minY = -8.0f;  maxY = 16.0f;  } // gentle biomes and lakes only
+        else if (maxTrigger < 0.42f) { minY = -16.0f; maxY = 24.0f;  } // up to hills
+        else                         { minY = -16.0f; maxY = 120.0f; } // mountains
+        glm::vec3 center((coord.x + 0.5f) * size, (minY + maxY) * 0.5f, (coord.z + 0.5f) * size);
+        return glm::vec4(center, glm::length(glm::vec3(size * 0.5f, (maxY - minY) * 0.5f, size * 0.5f)));
     }
 }
 
@@ -147,8 +164,9 @@ void ChunkManager::RecordPendingGeneration(VkCommandBuffer commandBuffer, ChunkG
         generator->RecordGenerateChunk(commandBuffer, it->second.terrainSlot, it->second.treeSlot, chunkOriginX, chunkOriginZ,
                                        MESH_CELL_SIZE, (float)settings.seed, depletionEntries, removedIndices);
 
-        terrainRenderer->UploadChunkBounds(it->second.terrainSlot, ChunkBoundsCenter(coord), CHUNK_BOUNDS_RADIUS);
-        treeRenderer->UploadChunkBounds(it->second.treeSlot, ChunkBoundsCenter(coord), CHUNK_BOUNDS_RADIUS);
+        glm::vec4 bounds = ChunkBoundingSphere(coord, (float)settings.seed);
+        terrainRenderer->UploadChunkBounds(it->second.terrainSlot, glm::vec3(bounds), bounds.w);
+        treeRenderer->UploadChunkBounds(it->second.treeSlot, glm::vec3(bounds), bounds.w);
         it->second.isGenerated = true;
     }
     m_PendingGpuGeneration.clear();
