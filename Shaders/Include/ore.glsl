@@ -2,7 +2,11 @@
 #ifndef ORE_GLSL
 #define ORE_GLSL
 
-#include "noise.glsl"   // hashSeed / simplexNoise2D
+#include "biome.glsl"   // getElevationTrigger (and noise.glsl: hashSeed / simplexNoise2D)
+
+// Deposits whose center has at least this elevation trigger (hills turning into mountains) are skipped.
+// MUST match MAX_ELEVATION_TRIGGER in OreDepositMap.cpp.
+const float ORE_MAX_ELEVATION_TRIGGER = 0.40;
 
 // Ore type IDs — must match your OreDatabase's ItemId order for whichever ores you register
 const int ORE_NONE = -1;
@@ -53,6 +57,7 @@ OreInfo getOreDepositAt(float worldX, float worldZ, float seed) {
     result.amount = 0.0;
 
     if (dist > depositRadius) return result;
+    if (getElevationTrigger(centerX, centerZ, seed) >= ORE_MAX_ELEVATION_TRIGGER) return result;   // no ore on mountains
 
     // Ore selection — MUST match OreDatabase's rarity table and minDistanceFromOrigin exactly
     // (hardcoded here to mirror your current C++ OreDatabase::Init() values — update both together if they change)

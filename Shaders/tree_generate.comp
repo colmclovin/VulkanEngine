@@ -1,8 +1,7 @@
 // Shaders/tree_generate.comp
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "Include/terrain.glsl"
-#include "Include/ore.glsl"
+#include "Include/trees.glsl"
 
 layout(local_size_x = 64) in;
 
@@ -30,12 +29,6 @@ layout(push_constant) uniform PushConstants {
     uint removedIndices[16];        // NEW — candidate indices (0..15 for a 4x4 grid) that should be skipped
 } pc;
 
-float hashJitter(vec2 pos, float salt) {
-    vec2 wrapped = mod(pos, 1000.0);   // keep magnitude bounded, avoiding sin() precision loss at large inputs
-    float h = dot(wrapped, vec2(12.9898, 78.233)) + salt;
-    return fract(sin(h) * 43758.5453);
-}
-
 void main() {
     uint idx = gl_GlobalInvocationID.x;
     if (idx >= pc.samplesPerAxis * pc.samplesPerAxis) return;
@@ -50,33 +43,12 @@ void main() {
     float worldX = pc.chunkOriginX + float(sx) * pc.sampleSpacing;
     float worldZ = pc.chunkOriginZ + float(sz) * pc.sampleSpacing;
 
-    int biomeId = determineBiome(worldX, worldZ, pc.seed);
-    if (biomeId == BIOME_LAKE) return;
+    vec2 treePos;
+    if (!placeTree(worldX, worldZ, pc.seed, treePos)) return;   // forest/scatter rules live in trees.glsl
+    float finalX = treePos.x;
+    float finalZ = treePos.y;
 
-    float treeDensity = 0.0;
-    if (biomeId == BIOME_PLAINS) treeDensity = 0.2;
-    else if (biomeId == BIOME_HILLS) treeDensity = 0.25;
-    else if (biomeId == BIOME_TUNDRA) treeDensity = 0.05;
-
-    if (treeDensity <= 0.0) return;
-
-    OreInfo ore = getOreDepositAt(worldX, worldZ, pc.seed);
-    if (ore.oreType != ORE_NONE) return;
-
-    float aridity = getAridity(worldX, worldZ, pc.seed);
-    float wetness = 1.0 - aridity;
-    float effectiveDensity = treeDensity * wetness;
-
-    float roll = hashJitter(vec2(worldX, worldZ), 1.0);
-float threshold = 1.0 - (effectiveDensity * 2.0);
-if (roll < threshold) return;   // only reject if CLEARLY below threshold
-
-    float jitterX = (hashJitter(vec2(worldX, worldZ), 2.0) - 0.5) * pc.sampleSpacing;
-    float jitterZ = (hashJitter(vec2(worldX, worldZ), 3.0) - 0.5) * pc.sampleSpacing;
-    float finalX = worldX + jitterX;
-    float finalZ = worldZ + jitterZ;
-
-vec4 emptyDepletion[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    vec4 emptyDepletion[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
 TerrainSample terrainSample = sampleTerrain(finalX, finalZ, pc.seed, 0, emptyDepletion);
 
 

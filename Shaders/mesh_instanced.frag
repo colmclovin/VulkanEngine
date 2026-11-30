@@ -2,6 +2,7 @@
 
 #extension GL_GOOGLE_include_directive : require
 #include "Include/fogfx.glsl"
+#include "Include/cloudshadow.glsl"
 
 layout(push_constant) uniform PushConstants {
     vec4 baseColor;
@@ -53,6 +54,7 @@ void main() {
 
     float shadow = CalculateShadow(fragPosLightSpace);
     diffuse *= shadow;
+    diffuse *= cloudShadow(fragWorldPos, lightDir, fogUbo.fog.w);
 
     vec4 texColor = texture(texSampler, fragTexCoord);
     vec3 litColor = pc.baseColor.rgb * fragColor * texColor.rgb * lighting.sunColor.rgb * (ambient + diffuse * 0.8);

@@ -10,23 +10,26 @@ layout(set = 0, binding = 0) uniform LightingData {
 } lighting;
 
 layout(set = 0, binding = 2) uniform sampler2D fogMap;
-// Must match TerrainRenderer's FogPush
+// Must match TerrainRenderer's FogPush (and terrain.frag)
 layout(push_constant) uniform Fog {
     vec2 origin;
     float invSize;
     float time;
     float floorY;   // unexplored ground is pulled down to here, under the fog-of-war clouds
+    vec4 camPos;    // xyz = camera eye, w = world seed
+    vec4 ripples[4];   // used by water.frag only
 } fog;
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inTexCoord;
-layout(location = 3) in vec3 inColor;
+layout(location = 2) in vec2 inTexCoord;   // terrain: (mountain weight, forest amount) — see chunk_generate_pass2
+layout(location = 3) in vec3 inColor;      // terrain: (desert - tundra, lake, ore remaining)
 
 layout(location = 0) out vec3 fragNormal;
-layout(location = 1) out vec3 fragColor;
+layout(location = 1) out vec3 fragMaterialA;
 layout(location = 2) out vec4 fragPosLightSpace;
 layout(location = 3) out vec3 fragWorldPos;
+layout(location = 4) out vec2 fragMaterialB;
 
 void main() {
     vec4 worldPos = vec4(inPosition, 1.0);   // already absolute world position — no model matrix needed
@@ -40,7 +43,8 @@ void main() {
     gl_Position = lighting.viewProj * worldPos;
 
     fragNormal = inNormal;
-    fragColor = inColor;
+    fragMaterialA = inColor;
+    fragMaterialB = inTexCoord;
     fragPosLightSpace = lighting.lightSpaceMatrix * worldPos;
     fragWorldPos = worldPos.xyz;
 }

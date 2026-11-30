@@ -272,6 +272,9 @@
     <ClCompile Include="src\Rendering\FogTexture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\Rendering\TerrainMaterials.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\Renderer\FogLayerRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -632,6 +635,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\Rendering\FogTexture.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Rendering\TerrainMaterials.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\Renderer\FogLayerRenderer.h">

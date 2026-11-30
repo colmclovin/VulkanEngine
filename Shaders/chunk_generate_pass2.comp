@@ -69,6 +69,8 @@ vertices[outputIdx].normX = normal.x;
 vertices[outputIdx].normY = normal.y;
 vertices[outputIdx].normZ = normal.z;
 
-vertices[outputIdx].texU = float(gx) / float(pc.vertexResolution - 1);
-vertices[outputIdx].texV = float(gz) / float(pc.vertexResolution - 1);
+// The vertex "color" and "texCoord" slots carry material weights for terrain.frag, not a color/UV:
+// color = material.xyz, texCoord = (material.w = mountain weight, forest amount)
+vertices[outputIdx].texU = paddedColors[paddedIdx].w;
+vertices[outputIdx].texV = paddedPositions[paddedIdx].w;
 }

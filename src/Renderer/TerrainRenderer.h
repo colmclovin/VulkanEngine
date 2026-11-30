@@ -10,6 +10,7 @@
 #include "../Rendering/FogTexture.h"
 
 class FogTexture;
+class TerrainMaterials;
 class VulkanEngine;
 class Camera3D;
 class DayNightCycle;
@@ -18,7 +19,8 @@ struct PointLight;
 class TerrainRenderer {
 public:
     TerrainRenderer(VulkanEngine* engine);
-    void Init(uint32_t vertsPerChunk, uint32_t indicesPerChunk, uint32_t maxChunks, ShadowMap *shadowMap, FogTexture *fogTexture);
+    void Init(uint32_t vertsPerChunk, uint32_t indicesPerChunk, uint32_t maxChunks, ShadowMap *shadowMap, FogTexture *fogTexture,
+              const TerrainMaterials *materials);
     void Shutdown();
     TerrainBufferPool* GetBufferPool() { return &m_Pool; }
     // Called by ChunkManager when a chunk finishes generating
@@ -36,6 +38,12 @@ public:
     void RecordCullingPass(VkCommandBuffer commandBuffer, const Frustum& frustum);
     // Height unexplored ground is pulled down to, so it sits under the fog-of-war clouds
     void SetFogFloor(float y) { m_FogFloor = y; }
+    void SetSeed(float seed) { m_Seed = seed; }   // terrain.frag finds ore deposits from it
+    // Up to MAX_RIPPLES things standing in water: xy = world XZ, z = strength 0..1 (0 = unused slot)
+    static constexpr int MAX_RIPPLES = 4;
+    void SetRipples(const glm::vec4 (&ripples)[MAX_RIPPLES]) { for (int i = 0; i < MAX_RIPPLES; i++) m_Ripples[i] = ripples[i]; }
+    // Lakes: re-draws the chunks RecordDraw just drew, with the water shader. Call after opaque geometry.
+    void RecordWater(VkCommandBuffer commandBuffer);
     void RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& camera, DayNightCycle& dayNightCycle,
         const glm::mat4& lightSpaceMatrix, const std::vector<PointLight>& activeLights, bool wireframe);
 private:
@@ -45,8 +53,15 @@ private:
         float invSize;
         float time;
         float floorY;
+        float pad[3];
+        glm::vec4 camPos; // xyz eye, w world seed
+        glm::vec4 ripples[4];
     };
+    static_assert(sizeof(FogPush) <= 128, "push constants are only guaranteed up to 128 bytes");
+    FogPush m_LastPush{};
+    glm::vec4 m_Ripples[MAX_RIPPLES]{};
     float m_FogFloor = -100.0f;
+    float m_Seed = 0.0f;
 
     void CreateGraphicsPipeline();
 
@@ -56,6 +71,7 @@ private:
 
     VkPipeline m_Pipeline = VK_NULL_HANDLE;
     VkPipeline m_WireframePipeline = VK_NULL_HANDLE;
+    VkPipeline m_WaterPipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_LightingDescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool m_LightingDescriptorPool = VK_NULL_HANDLE;

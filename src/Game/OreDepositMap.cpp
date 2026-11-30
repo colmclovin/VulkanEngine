@@ -41,6 +41,11 @@ std::optional<OreDepositInfo> OreDepositMap::GetDepositAt(float worldX, float wo
     if (dist > depositRadius) {
         return std::nullopt;
     }
+    // No deposits in hills turning into mountains. MUST match ORE_MAX_ELEVATION_TRIGGER in ore.glsl.
+    constexpr float MAX_ELEVATION_TRIGGER = 0.40f;
+    if (GpuNoiseMatch::GetElevationTrigger(centerX, centerZ, static_cast<float>(seed)) >= MAX_ELEVATION_TRIGGER) {
+        return std::nullopt;
+    }
 
     // Ore selection table — MUST match ore.glsl's hardcoded arrays exactly
     struct OreTableEntry { OreType type; ItemId item; float rarity; float minDistance; float baseAmount; float amountPerDistance; };

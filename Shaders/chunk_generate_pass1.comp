@@ -2,16 +2,16 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-#include "Include/terrain.glsl"
+#include "Include/trees.glsl"   // terrain.glsl + forestAmount
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(std430, binding = 0) buffer PaddedPositionBuffer {
-    vec4 paddedPositions[];   // xyz = position, w unused (padding for alignment/future use)
+    vec4 paddedPositions[];   // xyz = position, w = forest amount (0..1)
 };
 
 layout(std430, binding = 1) buffer PaddedColorBuffer {
-    vec4 paddedColors[];      // xyz = color
+    vec4 paddedColors[];      // TerrainSample.material (see terrain.glsl)
 };
 
 layout(push_constant) uniform PushConstants {
@@ -35,6 +35,7 @@ void main() {
 
 TerrainSample terrainSample = sampleTerrain(worldX, worldZ, pc.seed, pc.depletionCount, pc.depletionEntries);
     uint idx = gz * pc.paddedRes + gx;
-    paddedPositions[idx] = vec4(worldX, terrainSample.height, worldZ, 0.0);
-    paddedColors[idx] = vec4(terrainSample.color, 0.0);
+    float forest = forestAmount(vec2(worldX, worldZ), pc.seed, getAridity(worldX, worldZ, pc.seed));
+    paddedPositions[idx] = vec4(worldX, terrainSample.height, worldZ, forest);
+    paddedColors[idx] = terrainSample.material;
 }

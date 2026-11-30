@@ -54,8 +54,8 @@ namespace {
 
         float minY, maxY;
         if (maxTrigger < 0.22f)      { minY = -8.0f;  maxY = 16.0f;  } // gentle biomes and lakes only
-        else if (maxTrigger < 0.42f) { minY = -16.0f; maxY = 24.0f;  } // up to hills
-        else                         { minY = -16.0f; maxY = 120.0f; } // mountains
+        else if (maxTrigger < 0.42f) { minY = -16.0f; maxY = 30.0f;  } // up to hills
+        else                         { minY = -16.0f; maxY = 130.0f; } // mountains
         glm::vec3 center((coord.x + 0.5f) * size, (minY + maxY) * 0.5f, (coord.z + 0.5f) * size);
         return glm::vec4(center, glm::length(glm::vec3(size * 0.5f, (maxY - minY) * 0.5f, size * 0.5f)));
     }

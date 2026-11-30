@@ -1,5 +1,7 @@
 #pragma once
 #include <memory>
+#include <unordered_map>
+#include <glm/glm.hpp>
 #include <entt/entt.hpp>
 #include "../Game/ItemDatabase.h"
 #include "../Game/TechState.h"
@@ -29,6 +31,7 @@ class Camera3D;
 class DebugUI;
 struct GameSettings;
 class FogTexture;
+class TerrainMaterials;
 
 // Everything the game hands the renderer each frame (scene, camera, and the state the debug UI edits)
 struct FrameContext {
@@ -97,6 +100,11 @@ private:
     std::unique_ptr<ShadowMapRenderer> m_ShadowMapRenderer;
     std::unique_ptr<QuadRenderer> m_QuadRenderer;
     std::unique_ptr<TerrainRenderer> m_TerrainRenderer;
+    std::unique_ptr<TerrainMaterials> m_TerrainMaterials;
+
+    // Water ripples: where each unit was last frame, to tell walking from standing still
+    void UpdateWaterRipples(entt::registry &registry, glm::vec3 focusPoint, float seed);
+    std::unordered_map<entt::entity, glm::vec3> m_RipplePrevPos;
     std::unique_ptr<TreeRenderer> m_TreeRenderer;
     std::unique_ptr<DebugLineRenderer> m_DebugLineRenderer;
 	std::unique_ptr<ImGuiVulkanUtil> m_ImGuiVulkanUtil;

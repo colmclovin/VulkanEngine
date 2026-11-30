@@ -22,6 +22,8 @@ void MoveOrderSystem::Update(entt::registry& registry, float deltaTime, const Te
         glm::vec3 moveDir = glm::normalize(toTarget);
         float speed = 10.0f;
         if (auto *cs = registry.try_get<CombatStatsComponent>(entity)) speed = cs->moveSpeed;
+        if (GpuNoiseMatch::IsWading(transform.Position.x, transform.Position.z, transform.Position.y, static_cast<float>(settings.seed)))
+            speed *= GpuNoiseMatch::WATER_MOVE_SPEED_MULTIPLIER;
         float step = speed * deltaTime;
         bool arrived = dist <= std::max(step, ARRIVE_THRESHOLD);
         if (arrived) {

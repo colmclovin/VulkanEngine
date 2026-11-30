@@ -210,6 +210,13 @@
     <ClCompile Include="src\Game\NestPlacement.cpp" />
     <ClCompile Include="src\Game\UnitDatabase.cpp" />
     <ClCompile Include="src\Rendering\FogTexture.cpp" />
+    <ClCompile Include="src\Rendering\TerrainMaterials.cpp">
+      <!-- Image decoding/resizing is far too slow unoptimized; keep it fast in Debug too -->
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Default</BasicRuntimeChecks>
+      <DebugInformationFormat Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">ProgramDatabase</DebugInformationFormat>
+      <SupportJustMyCode Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</SupportJustMyCode>
+    </ClCompile>
     <ClCompile Include="src\Game\FuelDatabase.cpp" />
     <ClCompile Include="src\Game\FurnaceRecipeDatabase.cpp" />
     <ClCompile Include="src\Game\Game.cpp" />
@@ -264,7 +271,13 @@
     <ClCompile Include="src\Systems\VictorySystem.cpp" />
     <ClCompile Include="src\Utils\GameSettings.cpp" />
     <ClCompile Include="src\Utils\GpuNoiseMatch.cpp" />
-    <ClCompile Include="src\Utils\TextureLoader.cpp" />
+    <ClCompile Include="src\Utils\TextureLoader.cpp">
+      <!-- stb_image lives here: optimized in Debug so 2K PNGs decode in reasonable time -->
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Default</BasicRuntimeChecks>
+      <DebugInformationFormat Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">ProgramDatabase</DebugInformationFormat>
+      <SupportJustMyCode Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</SupportJustMyCode>
+    </ClCompile>
     <ClCompile Include="src\World\DayNightCycle.cpp" />
     <ClCompile Include="src\World\DepletionMap.cpp" />
     <ClCompile Include="src\World\TerrainRaycast.cpp" />
@@ -320,6 +333,7 @@
     <ClInclude Include="src\Game\ResistancePresets.h" />
     <ClInclude Include="src\Game\UnitDatabase.h" />
     <ClInclude Include="src\Rendering\FogTexture.h" />
+    <ClInclude Include="src\Rendering\TerrainMaterials.h" />
     <ClInclude Include="src\Game\FuelDatabase.h" />
     <ClInclude Include="src\Game\FurnaceRecipeDatabase.h" />
     <ClInclude Include="src\Game\Game.h" />

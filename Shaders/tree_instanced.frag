@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "Include/fogfx.glsl"
+#include "Include/cloudshadow.glsl"
 
 layout(set = 0, binding = 0) uniform LightingData {
     mat4 viewProj;
@@ -39,6 +40,7 @@ void main() {
     float diffuse = max(dot(normal, lightDir), 0.0);
     float ambient = lighting.sunColor.a;
     diffuse *= CalculateShadow(fragPosLightSpace);
+    diffuse *= cloudShadow(fragWorldPos, lightDir, fogUbo.fog.w);
 
     vec3 litColor = texColor.rgb * lighting.sunColor.rgb * (ambient + diffuse * 0.8);
 

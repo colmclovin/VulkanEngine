@@ -411,6 +411,8 @@ void Game::MovePlayer(glm::vec3 direction, float deltaTime) {
     glm::vec3 forward = m_Camera->GetForwardDirection();
     glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0, 1, 0)));
     float speed = m_Input.Down(GLFW_KEY_LEFT_SHIFT) ? player.runSpeed : player.moveSpeed;
+    if (GpuNoiseMatch::IsWading(transform.Position.x, transform.Position.z, transform.Position.y, (float)m_Settings.terrain.seed))
+        speed *= GpuNoiseMatch::WATER_MOVE_SPEED_MULTIPLIER;
     transform.Position += (forward * direction.z + right * direction.x) * speed * deltaTime;
 
     transform.Position.y = GpuNoiseMatch::SampleSurfaceHeight(transform.Position.x, transform.Position.z,

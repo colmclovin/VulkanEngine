@@ -13,10 +13,12 @@
 #include <unordered_map>
 #include "../Rendering/GpuDrawCommand.h"
 #include "../Rendering/FogTexture.h"
+#include "../Rendering/TerrainMaterials.h"
 
 TerrainRenderer::TerrainRenderer(VulkanEngine* engine) : m_Engine(engine) {}
 
-void TerrainRenderer::Init(uint32_t vertsPerChunk, uint32_t indicesPerChunk, uint32_t maxChunks, ShadowMap* shadowMap, FogTexture* fogTexture) {
+void TerrainRenderer::Init(uint32_t vertsPerChunk, uint32_t indicesPerChunk, uint32_t maxChunks, ShadowMap* shadowMap, FogTexture* fogTexture,
+                           const TerrainMaterials* materials) {
     m_VertsPerChunk = vertsPerChunk;
     m_IndicesPerChunk = indicesPerChunk;
     m_MaxChunks = maxChunks;
@@ -56,7 +58,13 @@ void TerrainRenderer::Init(uint32_t vertsPerChunk, uint32_t indicesPerChunk, uin
         fogImageInfo.imageView = fogTexture->GetView();
         fogImageInfo.sampler = fogTexture->GetSampler();
 
-        VkWriteDescriptorSet writes[3]{};
+        // Material texture arrays (binding 3 albedo, 4 normal, 5 roughness/AO/metal)
+        VkDescriptorImageInfo materialInfos[3]{};
+        VkImageView materialViews[3] = { materials->GetAlbedoView(), materials->GetNormalView(), materials->GetSurfaceView() };
+        for (int m = 0; m < 3; m++)
+            materialInfos[m] = { materials->GetSampler(), materialViews[m], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+
+        VkWriteDescriptorSet writes[6]{};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet = m_LightingDescriptorSets[i];
         writes[0].dstBinding = 0;
@@ -80,7 +88,16 @@ void TerrainRenderer::Init(uint32_t vertsPerChunk, uint32_t indicesPerChunk, uin
 
 
 
-        vkUpdateDescriptorSets(m_Engine->GetDevice(), 3, writes, 0, nullptr);   // CHANGED — 3 writes now
+        for (int m = 0; m < 3; m++) {
+            writes[3 + m].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[3 + m].dstSet = m_LightingDescriptorSets[i];
+            writes[3 + m].dstBinding = 3 + m;
+            writes[3 + m].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[3 + m].descriptorCount = 1;
+            writes[3 + m].pImageInfo = &materialInfos[m];
+        }
+
+        vkUpdateDescriptorSets(m_Engine->GetDevice(), 6, writes, 0, nullptr);
     }
 }
 
@@ -101,7 +118,7 @@ void TerrainRenderer::FreeChunkSlot(uint32_t slot) {
 
 void TerrainRenderer::CreateGraphicsPipeline() {
     // Lighting descriptor set layout: just the UBO, binding 0
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    VkDescriptorSetLayoutBinding bindings[6]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -117,15 +134,19 @@ void TerrainRenderer::CreateGraphicsPipeline() {
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT; // vertex sinks unexplored ground
 
+    // 3..5: TerrainMaterials texture arrays
+    for (uint32_t m = 3; m < 6; m++)
+        bindings[m] = { m, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutInfo.bindingCount = 3;
+    layoutInfo.bindingCount = 6;
     layoutInfo.pBindings = bindings;
     vkCreateDescriptorSetLayout(m_Engine->GetDevice(), &layoutInfo, nullptr, &m_LightingDescriptorSetLayout);
 
     VkDescriptorPoolSize poolSizes[2]{};
     poolSizes[0] = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_FRAMES_IN_FLIGHT };
-    poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT * 2 }; // was MAX_FRAMES_IN_FLIGHT
+    poolSizes[1] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT * 5 }; // shadow, fog, 3 material arrays
   
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -258,6 +279,27 @@ void TerrainRenderer::CreateGraphicsPipeline() {
 
     vkDestroyShaderModule(m_Engine->GetDevice(), fragModule, nullptr);
     vkDestroyShaderModule(m_Engine->GetDevice(), vertModule, nullptr);
+
+    // ---- Water: same vertices, layout and descriptors, its own shaders; alpha-blended, no depth writes ----
+    VkShaderModule waterVert = m_Engine->CreateShaderModule(m_Engine->ReadFile("Shaders/water_vert.spv"));
+    VkShaderModule waterFrag = m_Engine->CreateShaderModule(m_Engine->ReadFile("Shaders/water_frag.spv"));
+    stages[0].module = waterVert;
+    stages[1].module = waterFrag;
+    rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterizer.cullMode = VK_CULL_MODE_NONE;
+    depthStencil.depthWriteEnable = VK_FALSE;
+    colorBlendAttachment.blendEnable = VK_TRUE;
+    colorBlendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    colorBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    colorBlendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
+    colorBlendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    colorBlendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    colorBlendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    if (vkCreateGraphicsPipelines(m_Engine->GetDevice(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_WaterPipeline) != VK_SUCCESS) {
+        throw std::runtime_error("Failed to create water pipeline");
+    }
+    vkDestroyShaderModule(m_Engine->GetDevice(), waterFrag, nullptr);
+    vkDestroyShaderModule(m_Engine->GetDevice(), waterVert, nullptr);
 }
 
 void TerrainRenderer::Render(VkCommandBuffer commandBuffer, const Camera3D& camera, DayNightCycle& dayNightCycle,
@@ -348,6 +390,9 @@ void TerrainRenderer::RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& 
     fogPC.invSize = m_FogTexture->GetInvWorldSize();
     fogPC.time = m_FogTexture->GetTime();
     fogPC.floorY = m_FogFloor;
+    fogPC.camPos = glm::vec4(camera.GetEyePosition(), m_Seed);
+    for (int i = 0; i < MAX_RIPPLES; i++) fogPC.ripples[i] = m_Ripples[i];
+    m_LastPush = fogPC;
     vkCmdPushConstants(commandBuffer, m_PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(fogPC), &fogPC);
 
@@ -356,6 +401,29 @@ void TerrainRenderer::RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& 
         m_Culler.GetDrawCountBuffer(), 0, m_MaxChunks, sizeof(GpuDrawCommand));
     //std::cout << "Terrain indirect draw issued, maxChunks=" << m_MaxChunks << std::endl;
 }
+void TerrainRenderer::RecordWater(VkCommandBuffer commandBuffer) {
+    uint32_t frameIndex = m_Engine->GetCurrentFrameIndex();
+    VkExtent2D extent = m_Engine->GetSwapChainExtent();
+
+    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_WaterPipeline);
+    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_PipelineLayout,
+        0, 1, &m_LightingDescriptorSets[frameIndex], 0, nullptr);
+    VkViewport viewport{ 0, 0, (float)extent.width, (float)extent.height, 0, 1 };
+    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+    VkRect2D scissor{ {0,0}, extent };
+    vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+    VkBuffer vertexBuffers[] = { m_Pool.GetVertexBuffer() };
+    VkDeviceSize offsets[] = { 0 };
+    vkCmdBindVertexBuffers(commandBuffer, 0, 1, vertexBuffers, offsets);
+    vkCmdBindIndexBuffer(commandBuffer, m_Pool.GetIndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
+    vkCmdPushConstants(commandBuffer, m_PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(m_LastPush), &m_LastPush);
+
+    vkCmdDrawIndexedIndirectCount(commandBuffer, m_Culler.GetDrawCommandBuffer(), 0,
+        m_Culler.GetDrawCountBuffer(), 0, m_MaxChunks, sizeof(GpuDrawCommand));
+}
+
 void TerrainRenderer::UploadChunkBounds(uint32_t slot, glm::vec3 boundsCenter, float boundsRadius) {
     m_Pool.UploadMetadata(slot, boundsCenter, boundsRadius);
 }

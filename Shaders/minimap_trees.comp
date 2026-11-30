@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "Include/terrain.glsl"
+#include "Include/trees.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -18,39 +18,18 @@ layout(push_constant) uniform PC {
     vec2 forward;   // world XZ direction that points "up" on the map (must match minimap.comp)
 } pc;
 
-// MUST match hashJitter in tree_generate.comp
-float hashJitter(vec2 pos, float salt) {
-    vec2 wrapped = mod(pos, 1000.0);
-    float h = dot(wrapped, vec2(12.9898, 78.233)) + salt;
-    return fract(sin(h) * 43758.5453);
-}
-
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= pc.cellsPerAxis || c.y >= pc.cellsPerAxis) return;
 
     ivec2 cell = pc.startCell + c;
-    float worldX = float(cell.x) * 8.0;
-    float worldZ = float(cell.y) * 8.0;
+    float worldX = float(cell.x) * TREE_CELL_SIZE;
+    float worldZ = float(cell.y) * TREE_CELL_SIZE;
 
-    // same rules as tree_generate.comp
-    int biomeId = determineBiome(worldX, worldZ, pc.seed);
-    if (biomeId == BIOME_LAKE) return;
-
-    float treeDensity = 0.0;
-    if (biomeId == BIOME_PLAINS) treeDensity = 0.2;
-    else if (biomeId == BIOME_HILLS) treeDensity = 0.25;
-    else if (biomeId == BIOME_TUNDRA) treeDensity = 0.05;
-    if (treeDensity <= 0.0) return;
-
-    if (getOreDepositAt(worldX, worldZ, pc.seed).oreType != ORE_NONE) return;
-
-    float wetness = 1.0 - getAridity(worldX, worldZ, pc.seed);
-    float threshold = 1.0 - (treeDensity * wetness * 2.0);
-    if (hashJitter(vec2(worldX, worldZ), 1.0) < threshold) return;
-
-    float x = worldX + (hashJitter(vec2(worldX, worldZ), 2.0) - 0.5) * 8.0;
-    float z = worldZ + (hashJitter(vec2(worldX, worldZ), 3.0) - 0.5) * 8.0;
+    vec2 treePos;
+    if (!placeTree(worldX, worldZ, pc.seed, treePos)) return;   // same rules as tree_generate.comp
+    float x = treePos.x;
+    float z = treePos.y;
 
     // Inverse of minimap.comp's rotation: world offset -> (right, down) map coordinates
     vec2 d = vec2(x, z) - pc.center;

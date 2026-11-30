@@ -23,6 +23,8 @@
 #include "../Rendering/ModelLoader.h"
 #include "../Rendering/FogTexture.h"
 #include "FogLayerRenderer.h"
+#include "../Utils/GpuNoiseMatch.h"
+#include "../Rendering/TerrainMaterials.h"
 #include <algorithm>
 RenderSystem::RenderSystem(VulkanEngine *engine) : m_Engine(engine) {
 }
@@ -64,8 +66,10 @@ void RenderSystem::Init(uint32_t terrainVertsPerChunk, uint32_t terrainIndicesPe
     m_FogLayerRenderer->Init(m_FogTexture.get());
 
 
+    m_TerrainMaterials = std::make_unique<TerrainMaterials>();
+    m_TerrainMaterials->Init(m_Engine);
     m_TerrainRenderer->Init(terrainVertsPerChunk, terrainIndicesPerChunk, terrainMaxChunks,
-                            m_ShadowMap.get(), m_FogTexture.get());
+                            m_ShadowMap.get(), m_FogTexture.get(), m_TerrainMaterials.get());
     m_TerrainRenderer->GetBufferPool()->InitializeSharedIndices();
     std::cout << "TerrainBufferPool sizing: vertsPerChunk=" << terrainVertsPerChunk << " indicesPerChunk=" << terrainIndicesPerChunk << std::endl;   // FIXED
    
@@ -109,6 +113,34 @@ void RenderSystem::Init(uint32_t terrainVertsPerChunk, uint32_t terrainIndicesPe
 
     m_initialized = true;
     std::cout << "RenderSystem initialized with all subsystems" << std::endl;
+}
+
+// Picks the (up to) MAX_RIPPLES units/players standing in water closest to the focus point; moving ones make
+// strong rings, standing ones faint ones.
+void RenderSystem::UpdateWaterRipples(entt::registry &registry, glm::vec3 focusPoint, float seed) {
+    struct Candidate { float distSq; glm::vec4 ripple; };
+    std::vector<Candidate> inWater;
+    std::unordered_map<entt::entity, glm::vec3> seen;
+
+    auto view = registry.view<TransformComponent, TeamComponent>();
+    for (auto e : view) {
+        glm::vec3 pos = view.get<TransformComponent>(e).Position;
+        seen[e] = pos;
+        if (pos.y >= GpuNoiseMatch::WATER_LEVEL) continue;   // feet are dry
+        if (GpuNoiseMatch::GetLakeWeight(pos.x, pos.z, seed) < GpuNoiseMatch::LAKE_WATER_MIN) continue;   // low ground, not a lake
+
+        auto prev = m_RipplePrevPos.find(e);
+        bool moving = prev != m_RipplePrevPos.end() && glm::length(glm::vec2(pos.x - prev->second.x, pos.z - prev->second.z)) > 0.001f;
+        float strength = moving ? 1.0f : 0.25f;
+        glm::vec2 d(pos.x - focusPoint.x, pos.z - focusPoint.z);
+        inWater.push_back({ glm::dot(d, d), glm::vec4(pos.x, pos.z, strength, 0.0f) });
+    }
+    m_RipplePrevPos = std::move(seen);
+
+    std::sort(inWater.begin(), inWater.end(), [](const Candidate &a, const Candidate &b) { return a.distSq < b.distSq; });
+    glm::vec4 ripples[TerrainRenderer::MAX_RIPPLES]{};
+    for (size_t i = 0; i < inWater.size() && i < TerrainRenderer::MAX_RIPPLES; i++) ripples[i] = inWater[i].ripple;
+    m_TerrainRenderer->SetRipples(ripples);
 }
 
 PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused) {
@@ -177,12 +209,15 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
     m_TerrainRenderer->ProcessPendingFrees();
     m_TreeRenderer->ProcessPendingFrees();
     m_TerrainRenderer->SetFogFloor(FogLayerRenderer::GetGroundFloor());
+    m_TerrainRenderer->SetSeed((float)settings.terrain.seed);
+    UpdateWaterRipples(registry, focusPoint, (float)settings.terrain.seed);
     m_TerrainRenderer->RecordDraw(m_Engine->GetCurrentCommandBuffer(), camera, dayNightCycle, lightSpaceMatrix, activeLights, settings.wireframeMode);   // CHANGED — RecordDraw, not Render
   
     m_TreeRenderer->RecordDraw(m_Engine->GetCurrentCommandBuffer(), camera, dayNightCycle, lightSpaceMatrix, activeLights);   // confirm this is also present
     m_MeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
     m_SkinnedMeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
 
+    m_TerrainRenderer->RecordWater(m_Engine->GetCurrentCommandBuffer());   // transparent: after everything solid
     m_FogLayerRenderer->Record(m_Engine->GetCurrentCommandBuffer(), proj * view, camera.GetEyePosition(),
                                dayNightCycle.GetSunDirection(), dayNightCycle.GetSunColor(), dayNightCycle.GetAmbientIntensity());
 
@@ -292,6 +327,7 @@ void RenderSystem::Shutdown() {
         m_FogLayerRenderer->Shutdown();
     }
     if (m_FogTexture) m_FogTexture->Shutdown();
+    if (m_TerrainMaterials) m_TerrainMaterials->Destroy(m_Engine->GetDevice());
     if (m_ShadowMapRenderer) m_ShadowMapRenderer->Shutdown();
     if (m_ShadowMap) m_ShadowMap->Destroy(m_Engine->GetDevice());
 

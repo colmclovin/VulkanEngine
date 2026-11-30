@@ -140,17 +140,35 @@ namespace GpuNoiseMatch {
     constexpr float GENTLE_DETAIL_FREQUENCY = 0.035f;
     constexpr float GENTLE_DETAIL_HEIGHT = 0.2f;
     constexpr float RUGGED_FREQUENCY = 0.012f;
-    constexpr float MOUNTAIN_FREQUENCY = 0.005f;
-    constexpr float MOUNTAIN_ROUGHNESS = 4.0f;
+    constexpr float MOUNTAIN_FREQUENCY = 0.0035f;
+    constexpr float MOUNTAIN_RIDGE_SOFTNESS = 0.03f;
+    constexpr float MOUNTAIN_ROUGHNESS = 2.0f;
+    constexpr float GENTLE_BASE_HEIGHT = 2.0f;
+    constexpr float HILLS_BASE_HEIGHT = 4.0f;
+    constexpr float MOUNTAIN_RAMP_END = 0.80f;
 
     float GetBiomeHeightScale(int biomeId) {
         if (biomeId == BIOME_PLAINS)    return 3.0f;
         if (biomeId == BIOME_DESERT)    return 2.5f;
         if (biomeId == BIOME_TUNDRA)    return 3.5f;
         if (biomeId == BIOME_HILLS)     return 7.0f;
-        if (biomeId == BIOME_MOUNTAINS) return 110.0f;
-        if (biomeId == BIOME_LAKE)      return 1.0f;
+        if (biomeId == BIOME_MOUNTAINS) return 150.0f;
+        if (biomeId == BIOME_LAKE)      return 4.0f;
         return 1.0f;
+    }
+
+    // Exact port of terrain.glsl's softRidges
+    static float SoftRidges(glm::vec2 p, float seed) {
+        float sum = 0.0f, amplitude = 0.5f;
+        glm::vec2 q = p * MOUNTAIN_FREQUENCY + glm::vec2(HashSeed(seed + 5000.0f));
+        for (int i = 0; i < 3; i++) {
+            float s = SimplexNoise2D(q);
+            float n = 1.0f - std::sqrt(s * s + MOUNTAIN_RIDGE_SOFTNESS);
+            sum += n * n * amplitude;
+            q *= 2.0f;
+            amplitude *= 0.45f;
+        }
+        return sum;
     }
 
     // Exact port of terrain.glsl's sampleRawHeightForBiome
@@ -159,13 +177,13 @@ namespace GpuNoiseMatch {
         glm::vec2 p(worldX, worldZ);
 
         if (biomeId == BIOME_MOUNTAINS) {
-            float ridge = RidgedNoise(p * MOUNTAIN_FREQUENCY + glm::vec2(HashSeed(seed + 5000.0f)), 3, 1.0f, 2.0f, 0.45f);
-            float rough = Fbm(p * RUGGED_FREQUENCY + glm::vec2(HashSeed(seed + 3000.0f)), 5, 1.0f, 2.0f, 0.5f);
+            float ridge = SoftRidges(p, seed);
+            float rough = Fbm(p * RUGGED_FREQUENCY + glm::vec2(HashSeed(seed + 3000.0f)), 4, 1.0f, 2.0f, 0.5f);
             return ridge * heightScale + rough * MOUNTAIN_ROUGHNESS;
         }
         if (biomeId == BIOME_HILLS) {
             float n = Fbm(p * RUGGED_FREQUENCY + glm::vec2(HashSeed(seed + 3000.0f)), 5, 1.0f, 2.0f, 0.5f);
-            return n * heightScale;
+            return HILLS_BASE_HEIGHT + n * heightScale;
         }
         if (biomeId == BIOME_LAKE) {
             float n = SimplexNoise2D(p * 0.01f + glm::vec2(HashSeed(seed + 4000.0f)));
@@ -173,7 +191,7 @@ namespace GpuNoiseMatch {
         }
         float swell = Fbm(p * GENTLE_FREQUENCY + glm::vec2(HashSeed(seed + 1000.0f)), 3, 1.0f, 2.0f, 0.5f);
         float detail = SimplexNoise2D(p * GENTLE_DETAIL_FREQUENCY + glm::vec2(HashSeed(seed + 6000.0f)));
-        return swell * heightScale + detail * GENTLE_DETAIL_HEIGHT;
+        return GENTLE_BASE_HEIGHT + swell * heightScale + detail * GENTLE_DETAIL_HEIGHT;
     }
 
     static float SmoothStepGpu(float edge0, float edge1, float x) {
@@ -218,7 +236,7 @@ namespace GpuNoiseMatch {
 
         float elevationTrigger = GetElevationTrigger(worldX, worldZ, seed);
         float hillsWeight = SmoothStepGpu(0.25f, 0.45f, elevationTrigger) * (1.0f - SmoothStepGpu(0.55f, 0.75f, elevationTrigger));
-        float mountainsWeight = SmoothStepGpu(0.45f, 0.65f, elevationTrigger);
+        float mountainsWeight = SmoothStepGpu(0.45f, MOUNTAIN_RAMP_END, elevationTrigger);
         float baseWeight = glm::clamp(1.0f - std::max(hillsWeight, mountainsWeight), 0.0f, 1.0f);
 
         float totalElevWeight = baseWeight + hillsWeight + mountainsWeight;
@@ -231,6 +249,22 @@ namespace GpuNoiseMatch {
 
         return climateHeight * baseWeight + hillsHeight * hillsWeight + mountainsHeight * mountainsWeight;
     }
+    // Mirrors the `lake` material weight in terrain.glsl's sampleTerrain
+    float GetLakeWeight(float worldX, float worldZ, float seed) {
+        float weights[6];
+        SampleBiomeWeights(worldX, worldZ, seed, weights);
+        float totalWeight = 0.0f;
+        for (float w : weights) totalWeight += w;
+
+        float elevationTrigger = GetElevationTrigger(worldX, worldZ, seed);
+        float hillsWeight = SmoothStepGpu(0.25f, 0.45f, elevationTrigger) * (1.0f - SmoothStepGpu(0.55f, 0.75f, elevationTrigger));
+        float mountainsWeight = SmoothStepGpu(0.45f, MOUNTAIN_RAMP_END, elevationTrigger);
+        float baseWeight = glm::clamp(1.0f - std::max(hillsWeight, mountainsWeight), 0.0f, 1.0f);
+        baseWeight /= baseWeight + hillsWeight + mountainsWeight;
+
+        return weights[BIOME_LAKE] / totalWeight * baseWeight;
+    }
+
     float SampleMeshHeight(float worldX, float worldZ, float seed, float cellSize) {
         float fx = worldX / cellSize, fz = worldZ / cellSize;
         float gx = std::floor(fx), gz = std::floor(fz);

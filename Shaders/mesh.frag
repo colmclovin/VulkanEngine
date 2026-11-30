@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "Include/fogfx.glsl"
+#include "Include/cloudshadow.glsl"
 
 
 layout(set = 0, binding = 0) uniform sampler2D texSampler;
@@ -56,6 +57,7 @@ void main() {
 
     float shadow = CalculateShadow(fragPosLightSpace);
     diffuse *= shadow;
+    diffuse *= cloudShadow(fragWorldPos, lightDir, fogUbo.fog.w);
 
     // ADD — sum contributions from all active point lights
     vec3 pointLightContribution = vec3(0.0);
