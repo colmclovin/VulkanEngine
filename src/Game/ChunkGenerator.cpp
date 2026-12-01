@@ -1,5 +1,6 @@
 // ChunkGenerator.cpp
 #include "ChunkGenerator.h"
+#include <utility>
 #include "../Engine/VulkanEngine.h"
 #include "../Rendering/TerrainBufferPool.h"
 #include <stdexcept>
@@ -388,4 +389,22 @@ void ChunkGenerator::CreateTreeGenPipeline(TreeInstanceBufferPool* treePool) {
         throw std::runtime_error("Failed to create tree generation pipeline");
     }
     vkDestroyShaderModule(device, shaderModule, nullptr);
+}
+void ChunkGenerator::Shutdown() {
+    if (!m_Engine) return;
+    VkDevice device = m_Engine->GetDevice();
+    for (VkPipeline p : { m_Pass1Pipeline, m_Pass2Pipeline, m_TreeGenPipeline })
+        if (p) vkDestroyPipeline(device, p, nullptr);
+    for (VkPipelineLayout l : { m_Pass1PipelineLayout, m_Pass2PipelineLayout, m_TreeGenPipelineLayout })
+        if (l) vkDestroyPipelineLayout(device, l, nullptr);
+    for (VkDescriptorPool pool : { m_Pass1DescPool, m_Pass2DescPool, m_TreeGenDescPool })
+        if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+    for (VkDescriptorSetLayout l : { m_Pass1DescSetLayout, m_Pass2DescSetLayout, m_TreeGenDescSetLayout })
+        if (l) vkDestroyDescriptorSetLayout(device, l, nullptr);
+    for (auto [buffer, memory] : { std::pair{ m_PaddedPositionBuffer, m_PaddedPositionMemory },
+                                   std::pair{ m_PaddedColorBuffer, m_PaddedColorMemory } }) {
+        if (buffer) vkDestroyBuffer(device, buffer, nullptr);
+        if (memory) vkFreeMemory(device, memory, nullptr);
+    }
+    m_Engine = nullptr;
 }

@@ -49,7 +49,8 @@ float DayNightCycle::GetAmbientIntensity() const {
 	return glm::clamp(0.15f + height * 0.35f, 0.05f, 0.2f);   // dimmer ambient at night, brighter at noon
 }
 
-glm::mat4 DayNightCycle::GetLightSpaceMatrix(glm::vec3 focusPoint, float orthoSize, float nearPlane, float farPlane) const {
+glm::mat4 DayNightCycle::GetLightSpaceMatrix(glm::vec3 focusPoint, float orthoSize, float nearPlane, float farPlane,
+                                             float shadowMapResolution) const {
 	glm::vec3 sunDir = GetSunDirection();
 
 	// Position a virtual "light camera" far along the sun direction, looking back at the focus point
@@ -59,5 +60,13 @@ glm::mat4 DayNightCycle::GetLightSpaceMatrix(glm::vec3 focusPoint, float orthoSi
 	glm::mat4 lightProj = glm::ortho(-orthoSize, orthoSize, -orthoSize, orthoSize, nearPlane, farPlane);
 	lightProj[1][1] *= -1.0f;   // same Vulkan Y-flip your camera projection already applies
 
+	// Texel snapping: the shadow map follows the player, and moving it by fractions of a texel makes every
+	// shadow edge re-rasterize differently each frame (shimmer). Shift the projection so the world origin
+	// always lands exactly on a texel; then the whole grid only ever moves in whole-texel steps.
+	glm::mat4 lightSpace = lightProj * lightView;
+	glm::vec2 originTexels = glm::vec2(lightSpace * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)) * (shadowMapResolution * 0.5f);
+	glm::vec2 snapOffset = (glm::round(originTexels) - originTexels) * (2.0f / shadowMapResolution);
+	lightProj[3][0] += snapOffset.x;
+	lightProj[3][1] += snapOffset.y;
 	return lightProj * lightView;
 }

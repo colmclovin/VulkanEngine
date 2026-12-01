@@ -379,21 +379,7 @@ void MeshRenderer::CreatePipeline() {
     pipelineLayoutInfo.pSetLayouts = setLayouts;
     pipelineLayoutInfo.pushConstantRangeCount = 1;
     pipelineLayoutInfo.pPushConstantRanges = &pushConstantRange;
-    vkCreatePipelineLayout(m_Engine->GetDevice(), &pipelineLayoutInfo, nullptr, &m_PipelineLayout);
-
-
-
-    VkDescriptorPoolSize poolSize{};
-    poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = 256; // max unique textured materials — raise if you have more
-
-    VkDescriptorPoolCreateInfo poolInfo{};
-    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
-    poolInfo.maxSets = 256;
-    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    vkCreateDescriptorPool(m_Engine->GetDevice(), &poolInfo, nullptr, &m_TextureDescriptorPool);
+    // (the pipeline layout is created below, once; the texture pool was created above)
 
     // Default 1x1 white texture/sampler for materials without a real texture — avoids needing two shader paths
     VkSamplerCreateInfo samplerInfo{};
@@ -573,6 +559,8 @@ void MeshRenderer::Shutdown() {
     if (m_PipelineLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device, m_PipelineLayout, nullptr);
     }
+    if (m_InstancedPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, m_InstancedPipeline, nullptr);
+    if (m_InstancedPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, m_InstancedPipelineLayout, nullptr);
     // NEW — descriptor infrastructure
         if (m_TextureDescriptorPool != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device, m_TextureDescriptorPool, nullptr);

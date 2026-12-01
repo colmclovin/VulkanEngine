@@ -15,6 +15,7 @@ struct TreeSubmeshInfo {
 
 class TreeCuller {
 public:
+    static constexpr uint32_t MAX_SUBMESHES = 4;   // must match tree_cull.comp
     void Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32_t maxChunks, const std::vector<TreeSubmeshInfo>& submeshes);
     void Shutdown(VkDevice device);
 

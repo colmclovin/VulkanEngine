@@ -1,0 +1,42 @@
+#version 450
+
+// Every frame: the displayed map. Rotates so camera-forward is up, reads the baked terrain cache and applies the
+// fog of war. Only texture reads, so it's cheap at any map size.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rgba8, set = 0, binding = 0) uniform writeonly image2D outImage;
+layout(set = 0, binding = 1) uniform sampler2D terrainCache;
+layout(set = 0, binding = 2) uniform sampler2D fogMap;
+
+layout(push_constant) uniform PC {
+    vec2 center;
+    vec2 forward;      // world XZ direction that points "up" on the map (the camera's facing)
+    vec2 cacheOrigin;
+    vec2 fogOrigin;
+    float halfRange;
+    float cacheInvSize;
+    float fogInvSize;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outImage);
+    if (p.x >= size.x || p.y >= size.y) return;
+
+    // x across the map is camera-right, y down the map is -forward. Must match GameHUD's WorldToMapOffset.
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    vec2 local = (uv - 0.5) * pc.halfRange * 2.0;
+    vec2 right = vec2(-pc.forward.y, pc.forward.x);
+    vec2 world = pc.center + right * local.x - pc.forward * local.y;
+
+    vec3 c = textureLod(terrainCache, (world - pc.cacheOrigin) * pc.cacheInvSize, 0.0).rgb;
+
+    float f = textureLod(fogMap, (world - pc.fogOrigin) * pc.fogInvSize, 0.0).r;
+    float explored = smoothstep(0.0, 0.5, f);
+    float visible  = smoothstep(0.5, 1.0, f);
+    c *= mix(0.5, 1.0, visible);   // explored but not visible is dimmer
+    c *= explored;                 // unexplored is black
+
+    imageStore(outImage, p, vec4(c, 1.0));
+}

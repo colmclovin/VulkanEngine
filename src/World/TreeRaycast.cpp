@@ -6,8 +6,9 @@
 
 namespace {
     // Approximate trunk+canopy box around each tree's base position
-    constexpr glm::vec3 TREE_BOX_MIN{ -0.6f, 0.0f, -0.6f };
-    constexpr glm::vec3 TREE_BOX_MAX{ 0.6f, 3.0f, 0.6f };
+    // Trunk plus the lower canopy of Tree_01 (about 9 units tall, scaled 0.8-1.25x per tree)
+    constexpr glm::vec3 TREE_BOX_MIN{ -1.0f, 0.0f, -1.0f };
+    constexpr glm::vec3 TREE_BOX_MAX{ 1.0f, 9.0f, 1.0f };
 }
 
 std::optional<TreeHit> TreeRaycast::FindTreeAlongRay(glm::vec3 rayOrigin, glm::vec3 rayDir, glm::vec3 nearPoint, float maxT,

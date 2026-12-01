@@ -2,50 +2,35 @@
 #extension GL_GOOGLE_include_directive : require
 #include "Include/trees.glsl"
 
+// Bakes tree dots into the map's world-aligned cache, on top of minimap.comp's terrain. One thread per tree cell.
+
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(rgba8, set = 0, binding = 0) uniform writeonly image2D outImage;
-layout(set = 0, binding = 1) uniform sampler2D fogMap;
+layout(rgba8, set = 0, binding = 0) uniform writeonly image2D cacheImage;
 
 layout(push_constant) uniform PC {
-    vec2 center;
-    float halfRange;
+    vec2 origin;      // world XZ of the cache's (0,0) corner (must match minimap.comp)
+    float texelWorld;
     float seed;
-    vec2 fogOrigin;
-    float fogInvSize;
-    int cellsPerAxis;
-    ivec2 startCell;
-    vec2 forward;   // world XZ direction that points "up" on the map (must match minimap.comp)
+    ivec2 startCell;  // first tree cell of this dispatch
+    int cellsX;
+    int cellsZ;
 } pc;
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
-    if (c.x >= pc.cellsPerAxis || c.y >= pc.cellsPerAxis) return;
+    if (c.x >= pc.cellsX || c.y >= pc.cellsZ) return;
 
     ivec2 cell = pc.startCell + c;
-    float worldX = float(cell.x) * TREE_CELL_SIZE;
-    float worldZ = float(cell.y) * TREE_CELL_SIZE;
-
     vec2 treePos;
-    if (!placeTree(worldX, worldZ, pc.seed, treePos)) return;   // same rules as tree_generate.comp
-    float x = treePos.x;
-    float z = treePos.y;
+    if (!placeTree(float(cell.x) * TREE_CELL_SIZE, float(cell.y) * TREE_CELL_SIZE, pc.seed, treePos)) return;   // same rules as tree_generate.comp
 
-    // Inverse of minimap.comp's rotation: world offset -> (right, down) map coordinates
-    vec2 d = vec2(x, z) - pc.center;
-    vec2 right = vec2(-pc.forward.y, pc.forward.x);
-    vec2 uv = vec2(dot(d, right), -dot(d, pc.forward)) / (pc.halfRange * 2.0) + 0.5;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return;
-
-    float f = textureLod(fogMap, (vec2(x, z) - pc.fogOrigin) * pc.fogInvSize, 0.0).r;
-    if (f < 0.25) return;
-    vec3 col = vec3(0.08, 0.30, 0.10) * mix(0.6, 1.0, smoothstep(0.5, 1.0, f));
-
-    ivec2 size = imageSize(outImage);
-    ivec2 p = ivec2(uv * vec2(size));
-    for (int dy = 0; dy < 2; dy++)
-        for (int dx = 0; dx < 2; dx++) {
+    ivec2 size = imageSize(cacheImage);
+    ivec2 p = ivec2(floor((treePos - pc.origin) / pc.texelWorld));
+    const vec3 TREE_COLOR = vec3(0.08, 0.30, 0.10);
+    for (int dy = -1; dy <= 1; dy++)       // 3x3 texel dot
+        for (int dx = -1; dx <= 1; dx++) {
             ivec2 q = p + ivec2(dx, dy);
-            if (q.x < size.x && q.y < size.y) imageStore(outImage, q, vec4(col, 1.0));
+            if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, size))) imageStore(cacheImage, q, vec4(TREE_COLOR, 1.0));
         }
 }

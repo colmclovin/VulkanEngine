@@ -1,4 +1,5 @@
 #include "VulkanEngine.h"
+#include "../Utils/Profiler.h"
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -37,6 +38,13 @@ void VulkanEngine::Shutdown() {
     if (m_Device == VK_NULL_HANDLE) return;
 
     vkDeviceWaitIdle(m_Device);
+
+    // The GPU is idle, so anything still waiting out its frames-in-flight countdown can go now
+    for (const PendingDestruction &p : m_PendingDestructions) {
+        vkDestroyBuffer(m_Device, p.buffer, nullptr);
+        vkFreeMemory(m_Device, p.memory, nullptr);
+    }
+    m_PendingDestructions.clear();
 
     CleanupSwapChain();
 
@@ -97,10 +105,16 @@ void VulkanEngine::CreateWindow(const char* title) {
 
 bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRenderPass) {
     ProcessPendingDestructions();   // ADD — free anything whose safe-to-destroy countdown has reached zero
-    vkWaitForFences(m_Device, 1, &m_InFlightFences[m_CurrentFrame], VK_TRUE, UINT64_MAX);
-
-    VkResult result = vkAcquireNextImageKHR(m_Device, m_SwapChain, UINT64_MAX,
-                                            m_ImageAvailableSemaphores[m_CurrentFrame], VK_NULL_HANDLE, &m_CurrentImageIndex);
+    {
+        PROFILE_CPU("Wait for GPU (fence)");   // high = GPU-bound: the CPU sits here waiting for the GPU
+        vkWaitForFences(m_Device, 1, &m_InFlightFences[m_CurrentFrame], VK_TRUE, UINT64_MAX);
+    }
+    VkResult result;
+    {
+        PROFILE_CPU("Acquire swapchain image");
+        result = vkAcquireNextImageKHR(m_Device, m_SwapChain, UINT64_MAX,
+                                       m_ImageAvailableSemaphores[m_CurrentFrame], VK_NULL_HANDLE, &m_CurrentImageIndex);
+    }
 
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || m_FramebufferResized) {   // CHANGED
         m_FramebufferResized = false;   // ADD — reset after handling
@@ -229,8 +243,11 @@ void VulkanEngine::EndFrame() {
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = signalSemaphores;
 
-    if (vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, m_InFlightFences[m_CurrentFrame]) != VK_SUCCESS) {
-        throw std::runtime_error("Failed to submit draw command buffer");
+    {
+        PROFILE_CPU("Queue submit");
+        if (vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, m_InFlightFences[m_CurrentFrame]) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to submit draw command buffer");
+        }
     }
 
     VkPresentInfoKHR presentInfo{};
@@ -248,7 +265,10 @@ void VulkanEngine::EndFrame() {
 
 
 
-    vkQueuePresentKHR(m_PresentQueue, &presentInfo);
+    {
+        PROFILE_CPU("Present");
+        vkQueuePresentKHR(m_PresentQueue, &presentInfo);
+    }
 
     m_CurrentFrame = (m_CurrentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 }

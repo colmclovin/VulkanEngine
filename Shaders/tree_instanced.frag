@@ -6,7 +6,7 @@
 layout(set = 0, binding = 0) uniform LightingData {
     mat4 viewProj;
     vec4 sunDirection;
-    vec4 sunColor;
+    vec4 sunColor;          // rgb = sun color, a = ambient intensity
     mat4 lightSpaceMatrix;
     int numPointLights;
 } lighting;
@@ -23,30 +23,45 @@ layout(location = 3) in vec3 fragWorldPos;
 
 layout(location = 0) out vec4 outColor;
 
+// ---- Look tuning ----
+const float ALPHA_CUTOFF = 0.5;             // leaf cards: below this alpha the pixel is cut out. MUST match shadow_tree_instanced.frag
+const float LEAF_TRANSLUCENCY = 0.35;       // sunlight glowing through a leaf lit from behind
+const vec3  SKY_AMBIENT    = vec3(0.55, 0.65, 0.85);
+const vec3  GROUND_AMBIENT = vec3(0.30, 0.28, 0.22);
+
+// 3x3 PCF, same as terrain
 float CalculateShadow(vec4 posLS) {
-    vec3 projCoords = posLS.xyz / posLS.w;
-    projCoords.xy = projCoords.xy * 0.5 + 0.5;
-    if (projCoords.z > 1.0 || projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0) return 1.0;
-    float closestDepth = texture(shadowMap, projCoords.xy).r;
-    return (projCoords.z - 0.005) > closestDepth ? 0.0 : 1.0;
+    vec3 proj = posLS.xyz / posLS.w;
+    proj.xy = proj.xy * 0.5 + 0.5;
+    if (proj.z > 1.0 || any(lessThan(proj.xy, vec2(0.0))) || any(greaterThan(proj.xy, vec2(1.0)))) return 1.0;
+    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+    float lit = 0.0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            lit += proj.z - 0.004 > texture(shadowMap, proj.xy + vec2(x, y) * texel).r ? 0.0 : 1.0;
+    return lit / 9.0;
 }
 
 void main() {
     vec4 texColor = texture(treeTexture, fragTexCoord);
-    if (texColor.a < 0.1) discard;
-
-    vec3 lightDir = normalize(lighting.sunDirection.xyz);
-    vec3 normal = normalize(fragNormal);
-    float diffuse = max(dot(normal, lightDir), 0.0);
-    float ambient = lighting.sunColor.a;
-    diffuse *= CalculateShadow(fragPosLightSpace);
-    diffuse *= cloudShadow(fragWorldPos, lightDir, fogUbo.fog.w);
-
-    vec3 litColor = texColor.rgb * lighting.sunColor.rgb * (ambient + diffuse * 0.8);
+    if (texColor.a < ALPHA_CUTOFF) discard;
 
     float f = texture(fogMap, (fragWorldPos.xz - fogUbo.fog.xy) * fogUbo.fog.z).r;
     if (f < 0.2) discard;   // unexplored: hidden under the fog-of-war clouds
-    litColor = applyFog(litColor, fragWorldPos, f, fogUbo.fog.w);
 
-    outColor = vec4(litColor, texColor.a);
+    // Leaves are single cards drawn from both sides: face the normal toward the viewer's side
+    vec3 normal = normalize(fragNormal);
+    if (!gl_FrontFacing) normal = -normal;
+
+    vec3 L = normalize(lighting.sunDirection.xyz);
+    float sun = CalculateShadow(fragPosLightSpace) * cloudShadow(fragWorldPos, L, fogUbo.fog.w);
+    float front = max(dot(normal, L), 0.0);
+    float back = max(dot(-normal, L), 0.0) * LEAF_TRANSLUCENCY;
+    float diffuse = (front + back) * sun;
+
+    vec3 ambient = mix(GROUND_AMBIENT, SKY_AMBIENT, normal.y * 0.5 + 0.5) * lighting.sunColor.a * 2.5;
+    vec3 litColor = texColor.rgb * (ambient + lighting.sunColor.rgb * diffuse * 0.85);
+
+    litColor = applyFog(litColor, fragWorldPos, f, fogUbo.fog.w);
+    outColor = vec4(litColor, 1.0);
 }

@@ -332,7 +332,7 @@ void TreeRenderer::CreateGraphicsPipeline() {
     rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
     rasterizer.lineWidth = 1.0f;
-    rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+    rasterizer.cullMode = VK_CULL_MODE_NONE;   // leaves are single-sided cards seen from both sides
     rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
 
     VkPipelineMultisampleStateCreateInfo multisampling{};
@@ -394,32 +394,40 @@ void TreeRenderer::CreateShadowPipeline() {
     pushRange.offset = 0;
     pushRange.size = sizeof(glm::mat4);
 
+    // set 0 = instance buffer, set 1 = the submesh's texture (for cutting out leaf shapes)
+    VkDescriptorSetLayout shadowSetLayouts[2] = { m_InstanceDescSetLayout, m_TextureDescSetLayout };
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipelineLayoutInfo.setLayoutCount = 1;
-    pipelineLayoutInfo.pSetLayouts = &m_InstanceDescSetLayout;   // reuse the existing instance buffer descriptor set layout
+    pipelineLayoutInfo.setLayoutCount = 2;
+    pipelineLayoutInfo.pSetLayouts = shadowSetLayouts;
     pipelineLayoutInfo.pushConstantRangeCount = 1;
     pipelineLayoutInfo.pPushConstantRanges = &pushRange;
     vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &m_ShadowPipelineLayout);
 
     auto vertCode = m_Engine->ReadFile("Shaders/shadow_tree_instanced_vert.spv");
     VkShaderModule vertModule = m_Engine->CreateShaderModule(vertCode);
+    VkShaderModule fragModule = m_Engine->CreateShaderModule(m_Engine->ReadFile("Shaders/shadow_tree_instanced_frag.spv"));
 
-    VkPipelineShaderStageCreateInfo vertStage{};
-    vertStage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    vertStage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    vertStage.module = vertModule;
-    vertStage.pName = "main";
+    VkPipelineShaderStageCreateInfo shadowStages[2]{};
+    shadowStages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shadowStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    shadowStages[0].module = vertModule;
+    shadowStages[0].pName = "main";
+    shadowStages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shadowStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    shadowStages[1].module = fragModule;
+    shadowStages[1].pName = "main";
 
     auto bindingDesc = Vertex::getBindingDescription();
     auto attrDescs = Vertex::getAttributeDescriptions();
-    // Shadow pass only needs position — but binding description must still match the vertex buffer's real stride
+    // Shadow pass needs position (location 0) and UVs (location 2, for the leaf cutout)
+    VkVertexInputAttributeDescription shadowAttrs[2] = { attrDescs[0], attrDescs[2] };
     VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertexInputInfo.vertexBindingDescriptionCount = 1;
     vertexInputInfo.pVertexBindingDescriptions = &bindingDesc;
-    vertexInputInfo.vertexAttributeDescriptionCount = 1;   // only position (location 0)
-    vertexInputInfo.pVertexAttributeDescriptions = &attrDescs[0];
+    vertexInputInfo.vertexAttributeDescriptionCount = 2;
+    vertexInputInfo.pVertexAttributeDescriptions = shadowAttrs;
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
     inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -460,8 +468,8 @@ void TreeRenderer::CreateShadowPipeline() {
     VkGraphicsPipelineCreateInfo pipelineInfo{};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     pipelineInfo.pNext = &renderingInfo;
-    pipelineInfo.stageCount = 1;   // vertex only
-    pipelineInfo.pStages = &vertStage;
+    pipelineInfo.stageCount = 2;
+    pipelineInfo.pStages = shadowStages;
     pipelineInfo.pVertexInputState = &vertexInputInfo;
     pipelineInfo.pInputAssemblyState = &inputAssembly;
     pipelineInfo.pViewportState = &viewportState;
@@ -475,6 +483,7 @@ void TreeRenderer::CreateShadowPipeline() {
     if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_ShadowPipeline) != VK_SUCCESS) {
         throw std::runtime_error("Failed to create tree shadow pipeline");
     }
+    vkDestroyShaderModule(device, fragModule, nullptr);
     vkDestroyShaderModule(device, vertModule, nullptr);
 }
 
@@ -489,7 +498,28 @@ void TreeRenderer::RecordShadowPass(VkCommandBuffer commandBuffer, const glm::ma
     vkCmdBindIndexBuffer(commandBuffer, m_TreeIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
 
     for (uint32_t s = 0; s < m_Culler.GetSubmeshCount(); s++) {
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_ShadowPipelineLayout, 1, 1,
+                                &m_SubmeshTextureDescSets[s], 0, nullptr);
         vkCmdDrawIndexedIndirectCount(commandBuffer, m_Culler.GetDrawCommandBuffer(s), 0,
             m_Culler.GetDrawCountBuffer(s), 0, m_MaxChunks, sizeof(GpuDrawCommand));
     }
+}
+void TreeRenderer::Shutdown() {
+    VkDevice device = m_Engine->GetDevice();
+    m_Culler.Shutdown(device);
+    m_Pool.Shutdown(device);
+    for (VkPipeline p : { m_Pipeline, m_ShadowPipeline })
+        if (p) vkDestroyPipeline(device, p, nullptr);
+    for (VkPipelineLayout l : { m_PipelineLayout, m_ShadowPipelineLayout })
+        if (l) vkDestroyPipelineLayout(device, l, nullptr);
+    // Destroying a pool frees the sets allocated from it
+    for (VkDescriptorPool pool : { m_LightingDescriptorPool, m_InstanceDescPool, m_TextureDescPool })
+        if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+    for (VkDescriptorSetLayout l : { m_LightingDescriptorSetLayout, m_InstanceDescSetLayout, m_TextureDescSetLayout })
+        if (l) vkDestroyDescriptorSetLayout(device, l, nullptr);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        vkDestroyBuffer(device, m_LightingUBOBuffers[i], nullptr);
+        vkFreeMemory(device, m_LightingUBOMemory[i], nullptr);
+    }
+    m_Pipeline = m_ShadowPipeline = VK_NULL_HANDLE;
 }

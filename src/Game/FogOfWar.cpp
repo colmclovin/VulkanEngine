@@ -1,5 +1,7 @@
 // FogOfWar.cpp
 #include "FogOfWar.h"
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include "../Components/Components.h"
 
@@ -20,6 +22,7 @@ void FogOfWar::SetExploredMask(ChunkCoord coord, uint64_t mask) {
     for (int i = 0; i < CELLS_PER_CHUNK * CELLS_PER_CHUNK; i++)
         chunk.cells[i] = (mask >> i) & 1 ? Explored : Unexplored;
     m_Dirty = true;
+    m_Revision++;
 }
 
 void FogOfWar::Update(entt::registry& registry, uint8_t team) {
@@ -36,6 +39,7 @@ void FogOfWar::Update(entt::registry& registry, uint8_t team) {
     if (h == m_LastHash) return; // nothing moved a cell, so the grid is unchanged
     m_LastHash = h;
     m_Dirty = true;
+    m_Revision++;
 
     // Demote last tick's visible cells to explored
     for (auto& [coord, chunk] : m_Chunks)
@@ -58,6 +62,36 @@ void FogOfWar::Update(entt::registry& registry, uint8_t team) {
                 ChunkCoord cc{ (int)std::floor((float)cx / CELLS_PER_CHUNK), (int)std::floor((float)cz / CELLS_PER_CHUNK) };
                 int lx = cx - cc.x * CELLS_PER_CHUNK, lz = cz - cc.z * CELLS_PER_CHUNK;
                 m_Chunks[cc].cells[lz * CELLS_PER_CHUNK + lx] = Visible;
+            }
+        }
+    }
+}
+
+void FogOfWar::FillWindowScaled(uint8_t *out, float originX, float originZ, int size, float worldPerTexel) const {
+    memset(out, 0, size_t(size) * size);
+    const float chunkWorld = CELLS_PER_CHUNK * CELL;
+    const float windowWorld = size * worldPerTexel;
+
+    for (const auto &[cc, chunk] : m_Chunks) {
+        float chunkX = cc.x * chunkWorld, chunkZ = cc.z * chunkWorld;
+        if (chunkX + chunkWorld <= originX || chunkZ + chunkWorld <= originZ ||
+            chunkX >= originX + windowWorld || chunkZ >= originZ + windowWorld) continue;
+
+        for (int lz = 0; lz < CELLS_PER_CHUNK; lz++) {
+            for (int lx = 0; lx < CELLS_PER_CHUNK; lx++) {
+                uint8_t s = chunk.cells[lz * CELLS_PER_CHUNK + lx];
+                if (s == Unexplored) continue;
+                uint8_t value = s == Visible ? 255 : 128;
+
+                // Texels this cell overlaps
+                float x0 = (chunkX + lx * CELL - originX) / worldPerTexel, z0 = (chunkZ + lz * CELL - originZ) / worldPerTexel;
+                int tx0 = std::max(0, (int)std::floor(x0)), tx1 = std::min(size - 1, (int)std::ceil(x0 + CELL / worldPerTexel) - 1);
+                int tz0 = std::max(0, (int)std::floor(z0)), tz1 = std::min(size - 1, (int)std::ceil(z0 + CELL / worldPerTexel) - 1);
+                for (int tz = tz0; tz <= tz1; tz++)
+                    for (int tx = tx0; tx <= tx1; tx++) {
+                        uint8_t &o = out[tz * size + tx];
+                        o = std::max(o, value);
+                    }
             }
         }
     }

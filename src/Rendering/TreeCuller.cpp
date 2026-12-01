@@ -12,7 +12,10 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
     m_Submeshes = submeshes;
 
     VkDevice device = engine->GetDevice();
-    uint32_t numSubmeshes = static_cast<uint32_t>(submeshes.size());
+    if (submeshes.size() > MAX_SUBMESHES)
+        throw std::runtime_error("TreeCuller: tree model has more submeshes than tree_cull.comp supports");
+    // Buffers for every slot the shader declares, even unused ones, so all its bindings are valid
+    const uint32_t numSubmeshes = MAX_SUBMESHES;
 
     m_DrawCommandBuffers.resize(numSubmeshes);
     m_DrawCommandMemories.resize(numSubmeshes);
@@ -30,14 +33,14 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_DrawCountBuffers[i], m_DrawCountMemories[i]);
     }
 
-    // Descriptor layout: binding 0 = metadata, then one draw-command + one draw-count binding PER SUBMESH
-    // For 2 submeshes: binding 0=metadata, 1=drawCmd[0], 2=drawCount[0], 3=drawCmd[1], 4=drawCount[1]
+    // Descriptor layout (matches tree_cull.comp): binding 0 = metadata,
+    // 1..4 = draw commands for submesh 0..3, 5..8 = draw counts for submesh 0..3
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     bindings.push_back({ 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
-    for (uint32_t i = 0; i < numSubmeshes; i++) {
-        bindings.push_back({ 1 + i * 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
-        bindings.push_back({ 2 + i * 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
-    }
+    for (uint32_t i = 0; i < numSubmeshes; i++)
+        bindings.push_back({ 1 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
+    for (uint32_t i = 0; i < numSubmeshes; i++)
+        bindings.push_back({ 1 + numSubmeshes + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -63,10 +66,8 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
     std::vector<VkDescriptorBufferInfo> bufferInfos;
     bufferInfos.reserve(bindings.size());
     bufferInfos.push_back({ pool->GetMetadataBuffer(), 0, VK_WHOLE_SIZE });
-    for (uint32_t i = 0; i < numSubmeshes; i++) {
-        bufferInfos.push_back({ m_DrawCommandBuffers[i], 0, VK_WHOLE_SIZE });
-        bufferInfos.push_back({ m_DrawCountBuffers[i], 0, VK_WHOLE_SIZE });
-    }
+    for (uint32_t i = 0; i < numSubmeshes; i++) bufferInfos.push_back({ m_DrawCommandBuffers[i], 0, VK_WHOLE_SIZE });
+    for (uint32_t i = 0; i < numSubmeshes; i++) bufferInfos.push_back({ m_DrawCountBuffers[i], 0, VK_WHOLE_SIZE });
 
     std::vector<VkWriteDescriptorSet> writes(bindings.size());
     for (size_t i = 0; i < bindings.size(); i++) {
@@ -118,7 +119,7 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
     }
     vkDestroyShaderModule(device, shaderModule, nullptr);
 
-    std::cout << "TreeCuller initialized (" << numSubmeshes << " submeshes)" << std::endl;
+    std::cout << "TreeCuller initialized (" << m_Submeshes.size() << " submeshes)" << std::endl;
 }
 
 void TreeCuller::RecordCullingCommands(VkCommandBuffer commandBuffer, const Frustum& frustum) {

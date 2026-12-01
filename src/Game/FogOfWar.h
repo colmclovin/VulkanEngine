@@ -19,6 +19,11 @@ public:
     void Update(entt::registry& registry, uint8_t team);
     uint8_t GetState(float worldX, float worldZ) const;
     void FillWindow(uint8_t *out, float originX, float originZ, int size) const;
+    // Like FillWindow, but each texel covers worldPerTexel world units (any scale, bigger or smaller than CELL).
+    // Where several cells share a texel the most-revealed one wins.
+    void FillWindowScaled(uint8_t *out, float originX, float originZ, int size, float worldPerTexel) const;
+    // Increases whenever the fog changes; lets several consumers each notice changes (unlike ConsumeDirty)
+    uint64_t Revision() const { return m_Revision; }
     bool ConsumeDirty() {
         bool d = m_Dirty;
         m_Dirty = false;
@@ -35,5 +40,6 @@ private:
     std::unordered_map<ChunkCoord, FogChunk, ChunkCoordHash> m_Chunks;
 
     bool m_Dirty = true;
+    uint64_t m_Revision = 0;
     size_t m_LastHash = 0;
 };

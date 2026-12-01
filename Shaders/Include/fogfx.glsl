@@ -14,7 +14,10 @@ vec3 applyFogColored(vec3 lit, float f, vec3 fogColor) {
     float explored   = 1.0 - smoothstep(0.5, 1.0, f);
 
     vec3 gray = vec3(dot(lit, vec3(0.299, 0.587, 0.114)));
-    vec3 col = mix(lit, mix(gray, lit, 0.4), explored) * mix(1.0, 0.8, explored);   // explored: desaturate and dim
+    // Explored but not currently seen: slightly desaturated and dimmed
+    const float EXPLORED_DESATURATION = 0.3;   // 0 = full color, 1 = grayscale
+    const float EXPLORED_DIMMING = 0.1;
+    vec3 col = mix(lit, mix(lit, gray, EXPLORED_DESATURATION), explored) * mix(1.0, 1.0 - EXPLORED_DIMMING, explored);
     return mix(col, fogColor, smoothstep(0.3, 0.7, unexplored));
 }
 

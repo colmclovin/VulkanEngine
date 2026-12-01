@@ -36,16 +36,24 @@ const vec3  SHALLOW_COLOR = vec3(0.10, 0.42, 0.42);
 const vec3  DEEP_COLOR    = vec3(0.02, 0.10, 0.18);
 const float LAKE_WATER_MIN = 0.2;          // lake weight needed for water. MUST match GpuNoiseMatch::LAKE_WATER_MIN
 const float DEEP_AT = 3.0;                 // depth where the water reaches its deep color / full opacity
-const float FOAM_DEPTH = 0.35;             // shoreline foam band
+const float FOAM_DEPTH = 0.45;             // shoreline foam band
+const float SHORE_FADE_DEPTH = 0.2;        // the water fades in over this depth: where the surface and the ground
+                                           // nearly coincide they'd fight over the depth buffer and flicker
 const float RIPPLE_RADIUS = 12.0;          // how far a wading unit's rings spread
 const float RIPPLE_WAVELENGTH = 1.6;
 const float RIPPLE_SPEED = 3.0;
 
+// 3x3 PCF, same as terrain, so shadows don't crawl along their edges
 float CalculateShadow(vec4 posLightSpace) {
     vec3 proj = posLightSpace.xyz / posLightSpace.w;
     proj.xy = proj.xy * 0.5 + 0.5;
     if (proj.z > 1.0 || any(lessThan(proj.xy, vec2(0.0))) || any(greaterThan(proj.xy, vec2(1.0)))) return 1.0;
-    return proj.z - 0.003 > texture(shadowMap, proj.xy).r ? 0.0 : 1.0;
+    vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+    float lit = 0.0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            lit += proj.z - 0.003 > texture(shadowMap, proj.xy + vec2(x, y) * texel).r ? 0.0 : 1.0;
+    return lit / 9.0;
 }
 
 // Slope (d height / dx, d height / dz) of a sum of small directional waves
@@ -121,7 +129,7 @@ void main() {
 
     float alpha = mix(0.45, 0.92, deep);
     alpha = max(alpha, foam);
-    alpha *= smoothstep(0.0, 0.08, fragDepth);   // soft edge where the water meets the shore
+    alpha *= smoothstep(0.0, SHORE_FADE_DEPTH, fragDepth);   // soft edge where the water meets the shore
     alpha *= smoothstep(LAKE_WATER_MIN, LAKE_WATER_MIN + 0.1, fragLake);   // and where the lake biome fades out
 
     float f = texture(fogMap, (p.xz - pc.origin) * pc.invSize).r;

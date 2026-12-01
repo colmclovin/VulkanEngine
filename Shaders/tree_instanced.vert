@@ -1,5 +1,7 @@
 // Shaders/tree_instanced.vert
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "Include/treeinstance.glsl"
 
 layout(set = 0, binding = 0) uniform LightingData {
     mat4 viewProj;
@@ -10,7 +12,7 @@ layout(set = 0, binding = 0) uniform LightingData {
 } lighting;
 
 layout(std430, set = 1, binding = 0) readonly buffer InstanceBuffer {
-    vec4 instances[];   // xyz = position, w = scale
+    vec4 instances[];   // xyz = position, w = grid index (used for chopping)
 };
 
 layout(location = 0) in vec3 inPosition;
@@ -23,12 +25,12 @@ layout(location = 2) out vec4 fragPosLightSpace;
 layout(location = 3) out vec3 fragWorldPos;
 
 void main() {
-vec4 instance = instances[gl_InstanceIndex];
-vec3 worldPos = inPosition * 1.0 + instance.xyz;   // CHANGED — fixed scale of 1.0, since w is now the grid index
-fragWorldPos = worldPos;
+    vec3 instancePos = instances[gl_InstanceIndex].xyz;
+    vec3 worldPos = treeWorldPosition(inPosition, instancePos);
 
+    fragWorldPos = worldPos;
     gl_Position = lighting.viewProj * vec4(worldPos, 1.0);
-    fragNormal = inNormal;
+    fragNormal = treeWorldNormal(inNormal, instancePos);
     fragTexCoord = inTexCoord;
     fragPosLightSpace = lighting.lightSpaceMatrix * vec4(worldPos, 1.0);
 }

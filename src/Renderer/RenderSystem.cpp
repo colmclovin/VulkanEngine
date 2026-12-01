@@ -1,4 +1,5 @@
 #include "RenderSystem.h"
+#include "../Utils/Profiler.h"
 #include "QuadRenderer.h"
 #include "MeshRenderer.h"
 #include "TreeRenderer.h"
@@ -23,9 +24,13 @@
 #include "../Rendering/ModelLoader.h"
 #include "../Rendering/FogTexture.h"
 #include "FogLayerRenderer.h"
+#include <cfloat>
 #include "../Utils/GpuNoiseMatch.h"
 #include "../Rendering/TerrainMaterials.h"
 #include <algorithm>
+
+// The instanced forest tree. Its submeshes (bark, leaf cards...) each get their own draw; up to 4.
+static const char *TREE_MODEL_PATH = "Assets/Models/Tree_01.glb";
 RenderSystem::RenderSystem(VulkanEngine *engine) : m_Engine(engine) {
 }
 
@@ -74,7 +79,19 @@ void RenderSystem::Init(uint32_t terrainVertsPerChunk, uint32_t terrainIndicesPe
     std::cout << "TerrainBufferPool sizing: vertsPerChunk=" << terrainVertsPerChunk << " indicesPerChunk=" << terrainIndicesPerChunk << std::endl;   // FIXED
    
 
-    m_TreeMesh = ModelLoader::LoadModel("Assets/Models/Tree.glb", m_Engine, m_MeshRenderer.get());
+    m_TreeMesh = ModelLoader::LoadModel(TREE_MODEL_PATH, m_Engine, m_MeshRenderer.get());
+    // Instances are placed by their origin, so move the model's trunk base to (0, 0, 0): find the lowest
+    // vertex, then average the vertices near it (the bottom of the trunk) for the horizontal center.
+    {
+        float minY = FLT_MAX;
+        for (const Vertex &v : m_TreeMesh.Vertices) minY = std::min(minY, v.position.y);
+        glm::vec2 trunkSum(0.0f);
+        int trunkCount = 0;
+        for (const Vertex &v : m_TreeMesh.Vertices)
+            if (v.position.y < minY + 0.5f) { trunkSum += glm::vec2(v.position.x, v.position.z); trunkCount++; }
+        glm::vec2 trunk = trunkCount ? trunkSum / float(trunkCount) : glm::vec2(0.0f);
+        for (Vertex &v : m_TreeMesh.Vertices) v.position -= glm::vec3(trunk.x, minY, trunk.y);
+    }
     m_TreeMesh.UploadToGPU(m_Engine);
 
     std::vector<TreeSubmeshRenderInfo> treeSubmeshInfo;
@@ -110,6 +127,7 @@ void RenderSystem::Init(uint32_t terrainVertsPerChunk, uint32_t terrainIndicesPe
     m_ImGuiVulkanUtil->Init(m_Engine->GetWindow(), m_Engine->GetInstance(), m_Engine->GetSwapChainFormat(), m_Engine->GetSwapChainImageCount());
         
     m_DebugUI = std::make_unique<DebugUI>();
+    Profiler::Get().InitGpu(m_Engine);
 
     m_initialized = true;
     std::cout << "RenderSystem initialized with all subsystems" << std::endl;
@@ -117,6 +135,7 @@ void RenderSystem::Init(uint32_t terrainVertsPerChunk, uint32_t terrainIndicesPe
 
 // Picks the (up to) MAX_RIPPLES units/players standing in water closest to the focus point; moving ones make
 // strong rings, standing ones faint ones.
+
 void RenderSystem::UpdateWaterRipples(entt::registry &registry, glm::vec3 focusPoint, float seed) {
     struct Candidate { float distSq; glm::vec4 ripple; };
     std::vector<Candidate> inWater;
@@ -178,23 +197,50 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
     }
 
     bool began = m_Engine->BeginFrame([&](VkCommandBuffer cmd) {
-        // Generate newly requested chunks first
-        chunkManager.RecordPendingGeneration(cmd, m_ChunkGenerator.get(), m_TerrainRenderer.get(), m_TreeRenderer.get(),
-                                             settings.terrain, ctx.world.depletionMap, ctx.world.removedTrees);
-        if (m_PreRenderCallback) m_PreRenderCallback(cmd);
-        m_ShadowMapRenderer->BeginShadowPass(*m_ShadowMap);
-        m_ShadowMapRenderer->RenderStatic(registry, lightSpaceMatrix);
-        m_SkinnedMeshRenderer->RenderShadowPass(registry, lightSpaceMatrix);
-        m_TreeRenderer->RecordShadowPass(cmd, lightSpaceMatrix);   // NEW
-        m_ShadowMapRenderer->EndShadowPass(*m_ShadowMap);
-        m_TerrainRenderer->RecordCullingPass(cmd, cameraFrustum);   // NEW — compute pass, before vkCmdBeginRendering
-        m_TreeRenderer->RecordCullingPass(cmd, cameraFrustum);
+        Profiler &prof = Profiler::Get();
+        prof.GpuFrameBegin(cmd, m_Engine->GetCurrentFrameIndex());
+        m_FogTexture->RecordUpload(cmd);   // fog changes since last frame (filled on the CPU, copied here)
+        prof.GpuMark(cmd, "Fog texture upload");
+        {
+            // Generate newly requested chunks first
+            PROFILE_CPU("Rec: chunk generation");
+            chunkManager.RecordPendingGeneration(cmd, m_ChunkGenerator.get(), m_TerrainRenderer.get(), m_TreeRenderer.get(),
+                                                 settings.terrain, ctx.world.depletionMap, ctx.world.removedTrees);
+        }
+        prof.GpuMark(cmd, "Chunk + tree generation");
+        {
+            PROFILE_CPU("Rec: minimap / map");
+            if (m_PreRenderCallback) m_PreRenderCallback(cmd);
+        }
+        prof.GpuMark(cmd, "Minimap / map");
+        {
+            PROFILE_CPU("Rec: shadow pass");
+            m_ShadowMapRenderer->BeginShadowPass(*m_ShadowMap);
+            m_ShadowMapRenderer->RenderStatic(registry, lightSpaceMatrix);
+            prof.GpuMark(cmd, "Shadows: static meshes");
+            m_SkinnedMeshRenderer->RenderShadowPass(registry, lightSpaceMatrix);
+            prof.GpuMark(cmd, "Shadows: skinned");
+            m_TreeRenderer->RecordShadowPass(cmd, lightSpaceMatrix);
+            m_ShadowMapRenderer->EndShadowPass(*m_ShadowMap);
+            prof.GpuMark(cmd, "Shadows: trees");
+        }
+        {
+            PROFILE_CPU("Rec: culling");
+            m_TerrainRenderer->RecordCullingPass(cmd, cameraFrustum);   // compute pass, before vkCmdBeginRendering
+            prof.GpuMark(cmd, "Cull: terrain");
+            m_TreeRenderer->RecordCullingPass(cmd, cameraFrustum);
+            prof.GpuMark(cmd, "Cull: trees");
+        }
         });
 
     if (!began) {
         std::cout << "BeginFrame returned false!" << std::endl;
         return PauseMenuAction::None;
     }
+
+    VkCommandBuffer frameCmd = m_Engine->GetCurrentCommandBuffer();
+    Profiler &prof = Profiler::Get();
+    prof.GpuMark(frameCmd, "Begin main pass (clear)");
 
     m_ImGuiVulkanUtil->NewFrame();
     m_DebugUI->Draw(registry, this, &camera, settings, &ctx.audio, ctx.player, ctx.inspected, ctx.selectedItem, ctx.world.techState);
@@ -204,22 +250,34 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
         dl->AddRectFilled(a, b, IM_COL32(80, 200, 120, 40));
         dl->AddRect(a, b, IM_COL32(80, 200, 120, 255));
     }
-    if (m_UICallback) m_UICallback();
+    {
+        PROFILE_CPU("Build UI (HUD, map input)");
+        if (m_UICallback) m_UICallback();
+    }
+    prof.DrawWindow();
 
     m_TerrainRenderer->ProcessPendingFrees();
     m_TreeRenderer->ProcessPendingFrees();
     m_TerrainRenderer->SetFogFloor(FogLayerRenderer::GetGroundFloor());
     m_TerrainRenderer->SetSeed((float)settings.terrain.seed);
     UpdateWaterRipples(registry, focusPoint, (float)settings.terrain.seed);
-    m_TerrainRenderer->RecordDraw(m_Engine->GetCurrentCommandBuffer(), camera, dayNightCycle, lightSpaceMatrix, activeLights, settings.wireframeMode);   // CHANGED — RecordDraw, not Render
-  
-    m_TreeRenderer->RecordDraw(m_Engine->GetCurrentCommandBuffer(), camera, dayNightCycle, lightSpaceMatrix, activeLights);   // confirm this is also present
-    m_MeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
-    m_SkinnedMeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
+    m_TerrainRenderer->RecordDraw(frameCmd, camera, dayNightCycle, lightSpaceMatrix, activeLights, settings.wireframeMode);
+    prof.GpuMark(frameCmd, "Terrain");
+    m_TreeRenderer->RecordDraw(frameCmd, camera, dayNightCycle, lightSpaceMatrix, activeLights);
+    prof.GpuMark(frameCmd, "Trees");
+    {
+        PROFILE_CPU("Rec: meshes");
+        m_MeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
+        prof.GpuMark(frameCmd, "Meshes");
+        m_SkinnedMeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
+        prof.GpuMark(frameCmd, "Skinned meshes");
+    }
 
-    m_TerrainRenderer->RecordWater(m_Engine->GetCurrentCommandBuffer());   // transparent: after everything solid
-    m_FogLayerRenderer->Record(m_Engine->GetCurrentCommandBuffer(), proj * view, camera.GetEyePosition(),
+    m_TerrainRenderer->RecordWater(frameCmd);   // transparent: after everything solid
+    prof.GpuMark(frameCmd, "Water");
+    m_FogLayerRenderer->Record(frameCmd, proj * view, camera.GetEyePosition(),
                                dayNightCycle.GetSunDirection(), dayNightCycle.GetSunColor(), dayNightCycle.GetAmbientIntensity());
+    prof.GpuMark(frameCmd, "Fog clouds");
 
     m_QuadRenderer->Render(registry);
 
@@ -295,10 +353,11 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
         }
     }
 
-    m_DebugLineRenderer->Render(camera, aspect);   // MOVED OUTSIDE both blocks — always runs once per frame
+    m_DebugLineRenderer->Render(camera, aspect);   // always runs once per frame
+    prof.GpuMark(frameCmd, "Quads + debug lines");
 
-
-    m_ImGuiVulkanUtil->RenderDrawData(m_Engine->GetCurrentCommandBuffer());
+    m_ImGuiVulkanUtil->RenderDrawData(frameCmd);
+    prof.GpuMark(frameCmd, "ImGui");
     m_Engine->EndFrame();
 
 
@@ -309,6 +368,7 @@ void RenderSystem::Shutdown() {
 	if (!m_initialized) {
 		return;
 	}
+    Profiler::Get().ShutdownGpu();
     if (m_QuadRenderer) {
         m_QuadRenderer->Shutdown();
         m_QuadRenderer.reset();
@@ -326,6 +386,11 @@ void RenderSystem::Shutdown() {
     if (m_FogLayerRenderer) {
         m_FogLayerRenderer->Shutdown();
     }
+    if (m_ChunkGenerator) m_ChunkGenerator->Shutdown();
+    if (m_TreeRenderer) m_TreeRenderer->Shutdown();
+    if (m_TerrainRenderer) m_TerrainRenderer->Shutdown();
+    if (m_DebugLineRenderer) m_DebugLineRenderer->Shutdown();
+    m_TreeMesh.DestroyGPUResources(m_Engine->GetDevice());
     if (m_FogTexture) m_FogTexture->Shutdown();
     if (m_TerrainMaterials) m_TerrainMaterials->Destroy(m_Engine->GetDevice());
     if (m_ShadowMapRenderer) m_ShadowMapRenderer->Shutdown();

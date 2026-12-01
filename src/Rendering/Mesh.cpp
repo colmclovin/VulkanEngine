@@ -73,4 +73,6 @@ void Mesh::DestroyGPUResources(VkDevice device) {
 		vkFreeMemory(device, indexBufferMemory, nullptr);
 		indexBuffer = VK_NULL_HANDLE;
 	}
+	for (Material &material : Materials)
+		if (material.texture) material.texture->DestroyGPUResources(device);
 }

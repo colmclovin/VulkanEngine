@@ -427,3 +427,18 @@ void TerrainRenderer::RecordWater(VkCommandBuffer commandBuffer) {
 void TerrainRenderer::UploadChunkBounds(uint32_t slot, glm::vec3 boundsCenter, float boundsRadius) {
     m_Pool.UploadMetadata(slot, boundsCenter, boundsRadius);
 }
+void TerrainRenderer::Shutdown() {
+    VkDevice device = m_Engine->GetDevice();
+    m_Culler.Shutdown(device);
+    m_Pool.Shutdown(device);
+    for (VkPipeline p : { m_Pipeline, m_WireframePipeline, m_WaterPipeline })
+        if (p) vkDestroyPipeline(device, p, nullptr);
+    if (m_PipelineLayout) vkDestroyPipelineLayout(device, m_PipelineLayout, nullptr);
+    if (m_LightingDescriptorPool) vkDestroyDescriptorPool(device, m_LightingDescriptorPool, nullptr);   // frees its sets
+    if (m_LightingDescriptorSetLayout) vkDestroyDescriptorSetLayout(device, m_LightingDescriptorSetLayout, nullptr);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        vkDestroyBuffer(device, m_LightingUBOBuffers[i], nullptr);
+        vkFreeMemory(device, m_LightingUBOMemory[i], nullptr);   // also unmaps
+    }
+    m_Pipeline = m_WireframePipeline = m_WaterPipeline = VK_NULL_HANDLE;
+}

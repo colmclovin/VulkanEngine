@@ -168,6 +168,7 @@
     <None Include="Shaders\mesh_Instanced.vert" />
     <None Include="Shaders\minimap.comp" />
     <None Include="Shaders\minimap_trees.comp" />
+    <None Include="Shaders\minimap_view.comp" />
     <None Include="Shaders\noise_test.comp" />
     <None Include="Shaders\Include\ore.glsl" />
     <None Include="Shaders\ridged_debug.comp" />
@@ -205,7 +206,13 @@
     <ClCompile Include="src\Game\ChunkGenerator.cpp" />
     <ClCompile Include="src\Game\ChunkManager.cpp" />
     <ClCompile Include="src\Game\CraftingSystem.cpp" />
-    <ClCompile Include="src\Game\FogOfWar.cpp" />
+    <ClCompile Include="src\Game\FogOfWar.cpp">
+      <!-- Fog texture fills run several times a second while moving: optimized in Debug -->
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">MaxSpeed</Optimization>
+      <BasicRuntimeChecks Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Default</BasicRuntimeChecks>
+      <DebugInformationFormat Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">ProgramDatabase</DebugInformationFormat>
+      <SupportJustMyCode Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</SupportJustMyCode>
+    </ClCompile>
     <ClCompile Include="src\Game\NestManager.cpp" />
     <ClCompile Include="src\Game\NestPlacement.cpp" />
     <ClCompile Include="src\Game\UnitDatabase.cpp" />
@@ -271,6 +278,7 @@
     <ClCompile Include="src\Systems\VictorySystem.cpp" />
     <ClCompile Include="src\Utils\GameSettings.cpp" />
     <ClCompile Include="src\Utils\GpuNoiseMatch.cpp" />
+    <ClCompile Include="src\Utils\Profiler.cpp" />
     <ClCompile Include="src\Utils\TextureLoader.cpp">
       <!-- stb_image lives here: optimized in Debug so 2K PNGs decode in reasonable time -->
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">MaxSpeed</Optimization>
@@ -404,6 +412,7 @@
     <ClInclude Include="src\Systems\VictorySystem.h" />
     <ClInclude Include="src\Utils\GameSettings.h" />
     <ClInclude Include="src\Utils\GpuNoiseMatch.h" />
+    <ClInclude Include="src\Utils\Profiler.h" />
     <ClInclude Include="src\Utils\TextureLoader.h" />
     <ClInclude Include="src\World\Chunk.h" />
     <ClInclude Include="src\World\ChunkCoord.h" />

@@ -1,6 +1,7 @@
 // FogTexture.cpp
 #include "FogTexture.h"
-
+#include <cmath>
+#include <cstring>
 
 void FogTexture::Init(VulkanEngine *engine) {
     m_Engine = engine;
@@ -22,7 +23,7 @@ void FogTexture::Init(VulkanEngine *engine) {
     vkGetImageMemoryRequirements(dev, m_Image, &req);
     VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     ai.allocationSize = req.size;
-    ai.memoryTypeIndex = engine->FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT); // adapt name
+    ai.memoryTypeIndex = engine->FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     vkAllocateMemory(dev, &ai, nullptr, &m_Mem);
     vkBindImageMemory(dev, m_Image, m_Mem, 0);
 
@@ -40,66 +41,102 @@ void FogTexture::Init(VulkanEngine *engine) {
     vkCreateSampler(dev, &si, nullptr, &m_Sampler);
 
     VkDeviceSize bytes = SIZE * SIZE;
-    engine->CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_Staging, m_StagingMem);
-    vkMapMemory(dev, m_StagingMem, 0, bytes, 0, reinterpret_cast<void **>(&m_Mapped));
-    memset(m_Mapped, 0, bytes);
-
+    for (int i = 0; i < STAGING_COUNT; i++) {
+        engine->CreateBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_Staging[i], m_StagingMem[i]);
+        vkMapMemory(dev, m_StagingMem[i], 0, bytes, 0, reinterpret_cast<void **>(&m_Mapped[i]));
+        memset(m_Mapped[i], 0, bytes);
+    }
 
     engine->CreateBuffer(sizeof(glm::vec4), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_ParamsBuf, m_ParamsMem);
     vkMapMemory(dev, m_ParamsMem, 0, sizeof(glm::vec4), 0, reinterpret_cast<void **>(&m_ParamsMapped));
 
-    Update(FogOfWar{}, glm::vec3(0)); // puts the image in SHADER_READ_ONLY before first use
+    // Startup only: upload the empty fog right away so the image is in SHADER_READ_ONLY before first use
+    Update(FogOfWar{}, glm::vec3(0));
+    VkCommandBuffer cmd = m_Engine->BeginSingleTimeCommands();
+    RecordUpload(cmd);
+    m_Engine->EndSingleTimeCommands(cmd);
 }
 
 void FogTexture::Update(const FogOfWar &fog, glm::vec3 c) {
+    m_WorldPerTexel = FogOfWar::CELL;
     const float world = SIZE * FogOfWar::CELL;
     m_Origin.x = std::floor((c.x - world * 0.5f) / FogOfWar::CELL) * FogOfWar::CELL;
     m_Origin.y = std::floor((c.z - world * 0.5f) / FogOfWar::CELL) * FogOfWar::CELL;
-    fog.FillWindow(m_Mapped, m_Origin.x, m_Origin.y, SIZE);
+    fog.FillWindow(m_Mapped[m_NextStaging], m_Origin.x, m_Origin.y, SIZE);
+    m_UploadPending = true;
+    WriteParams();
+}
 
-    VkCommandBuffer cmd = m_Engine->BeginSingleTimeCommands();
+void FogTexture::UpdateView(const FogOfWar &fog, glm::vec2 center, float worldSize) {
+    m_WorldPerTexel = worldSize / SIZE;
+    m_Origin = center - glm::vec2(worldSize * 0.5f);
+    // Fill in ordinary RAM, then copy: the fill reads back what it wrote (max of overlapping cells), and reading
+    // mapped staging memory (uncached, write-combined) is extremely slow
+    m_Scratch.resize(size_t(SIZE) * SIZE);
+    fog.FillWindowScaled(m_Scratch.data(), m_Origin.x, m_Origin.y, SIZE, m_WorldPerTexel);
+    memcpy(m_Mapped[m_NextStaging], m_Scratch.data(), m_Scratch.size());
+    m_UploadPending = true;
+    WriteParams();
+}
+
+void FogTexture::RecordUpload(VkCommandBuffer cmd) {
+    if (!m_UploadPending) return;
+    RecordCopy(cmd, m_NextStaging);
+    m_NextStaging = (m_NextStaging + 1) % STAGING_COUNT;
+    m_UploadPending = false;
+}
+
+void FogTexture::RecordCopy(VkCommandBuffer cmd, int stagingIndex) {
+    const VkPipelineStageFlags readers =
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
     VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
     b.image = m_Image;
     b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 
+    // Previous contents are discarded (UNDEFINED), but earlier reads must finish before the copy overwrites them
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.srcAccessMask = 0;
     b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    vkCmdPipelineBarrier(cmd, readers | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 
     VkBufferImageCopy r{};
     r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     r.imageExtent = { SIZE, SIZE, 1 };
-    vkCmdCopyBufferToImage(cmd, m_Staging, m_Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    vkCmdCopyBufferToImage(cmd, m_Staging[stagingIndex], m_Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
 
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    m_Engine->EndSingleTimeCommands(cmd);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, readers, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
 
+void FogTexture::WriteParams() {
     *m_ParamsMapped = glm::vec4(m_Origin.x, m_Origin.y, GetInvWorldSize(), m_Time);
 }
 
 void FogTexture::SetTime(float t) {
     m_Time = t;
-    *m_ParamsMapped = glm::vec4(m_Origin.x, m_Origin.y, GetInvWorldSize(), m_Time);
+    WriteParams();
 }
+
 void FogTexture::Shutdown() {
+    if (!m_Engine) return;
     VkDevice device = m_Engine->GetDevice();
-    vkUnmapMemory(device, m_StagingMem);
-    vkUnmapMemory(device, m_ParamsMem);
-    vkDestroyBuffer(device, m_Staging, nullptr);
-    vkFreeMemory(device, m_StagingMem, nullptr);
+    for (int i = 0; i < STAGING_COUNT; i++) {
+        vkDestroyBuffer(device, m_Staging[i], nullptr);
+        vkFreeMemory(device, m_StagingMem[i], nullptr);   // also unmaps
+    }
     vkDestroyBuffer(device, m_ParamsBuf, nullptr);
     vkFreeMemory(device, m_ParamsMem, nullptr);
     vkDestroySampler(device, m_Sampler, nullptr);
     vkDestroyImageView(device, m_View, nullptr);
     vkDestroyImage(device, m_Image, nullptr);
     vkFreeMemory(device, m_Mem, nullptr);
+    m_Engine = nullptr;
 }

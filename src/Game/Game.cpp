@@ -16,6 +16,7 @@
 #include "../World/TerrainRaycast.h"
 #include "../World/WorldGenerator.h"
 #include "../Utils/GpuNoiseMatch.h"
+#include "../Utils/Profiler.h"
 #include "../Systems/InteractionSystem.h"
 #include "../Systems/PlacementSystem.h"
 #include "../Systems/MinerSystem.h"
@@ -65,6 +66,7 @@ void Game::Run() {
     float lastTime = static_cast<float>(glfwGetTime());
 
     while (m_IsRunning && !m_VulkanEngine->ShouldClose()) {
+        Profiler::Get().BeginFrame();
         m_VulkanEngine->PollEvents();
         m_Input.Update(m_VulkanEngine->GetWindow());
 
@@ -102,9 +104,18 @@ void Game::Run() {
                 m_State = GameState::MainMenu;
                 break;
             }
-            HandleInput(deltaTime);
-            Update(deltaTime);
-            Render();
+            {
+                PROFILE_CPU("Input");
+                HandleInput(deltaTime);
+            }
+            {
+                PROFILE_CPU("Update (total)");
+                Update(deltaTime);
+            }
+            {
+                PROFILE_CPU("Render (total)");
+                Render();
+            }
             break;
 
         case GameState::Paused:
@@ -167,8 +178,8 @@ void Game::Init() {
     m_Camera = std::make_unique<Camera3D>(glm::vec3(0.0f, 5.0f, 5.0f));
 
     m_VulkanEngine->ChainScrollCallback();
-    m_HUD.Init(m_VulkanEngine.get(), m_RenderSystem->GetFogTexture());
-    m_RenderSystem->SetPreRenderCallback([this](VkCommandBuffer cmd) { m_HUD.RecordMinimap(cmd, m_Settings.terrain.seed); });
+    m_HUD.Init(m_VulkanEngine.get());
+    m_RenderSystem->SetPreRenderCallback([this](VkCommandBuffer cmd) { m_HUD.RecordMinimap(cmd, m_Settings.terrain.seed, m_World.fog); });
     m_RenderSystem->SetUICallback([this]() { DrawHUD(); });
 
     m_Registry = std::make_unique<entt::registry>();
@@ -186,6 +197,7 @@ void Game::Shutdown() {
     if (!m_Initialized) return;
 
     if (m_VulkanEngine) m_VulkanEngine->WaitIdle();
+    m_HUD.Shutdown();
 
     auto meshView = m_Registry->view<MeshComponent>();
     for (auto entity : meshView) {
@@ -247,6 +259,8 @@ void Game::HandleInput(float deltaTime) {
         m_FirstMouse = true; // avoid a jump from mouse movement while the other mode was active
     }
     if (m_Input.Pressed(GLFW_KEY_F11)) m_VulkanEngine->ToggleFullscreen();
+    if (m_Input.Pressed(GLFW_KEY_F3)) Profiler::Get().Visible() = !Profiler::Get().Visible();
+    if (m_Input.Pressed(GLFW_KEY_M) && !ImGui::GetIO().WantTextInput) m_HUD.ToggleFullMap();
 
     if (m_Camera->GetMode() == Camera3D::Mode::FreeFly)
         HandleFreeFlyInput(deltaTime);
@@ -544,14 +558,18 @@ void Game::Update(float deltaTime) {
             InteractionSystem::CollectPickup(*m_Registry, nearbyPickup, m_PlayerEntity, m_AudioEvents.get());
     }
 
-    const MouseRay ray = GetMouseRay();
-    m_PlacementSystem->Update(*m_Registry, m_PlayerEntity, *m_Camera, m_SelectedItem, m_Settings.terrain, ray.cursor.x,
-                              ray.cursor.y, ray.screen.x, ray.screen.y, ray.aspect, m_World.placementGrid,
-                              m_VulkanEngine.get(), m_RenderSystem->GetMeshRenderer());
+    {
+        PROFILE_CPU("Upd: placement preview");
+        const MouseRay ray = GetMouseRay();
+        m_PlacementSystem->Update(*m_Registry, m_PlayerEntity, *m_Camera, m_SelectedItem, m_Settings.terrain, ray.cursor.x,
+                                  ray.cursor.y, ray.screen.x, ray.screen.y, ray.aspect, m_World.placementGrid,
+                                  m_VulkanEngine.get(), m_RenderSystem->GetMeshRenderer());
+    }
 
     m_DayNightCycle.Update(deltaTime);
 
     // Factory
+    PROFILE_CPU("Upd: systems (incl. rows below)");   // until the end of Update
     MinerSystem::Update(*m_Registry, m_World.depletionMap, m_Settings.terrain, deltaTime, m_ChunkManager);
     FurnaceSystem::Update(*m_Registry, deltaTime);
 
@@ -567,7 +585,10 @@ void Game::Update(float deltaTime) {
     PowerSystem::Update(*m_Registry, deltaTime);
 
     // Units / combat
-    MoveOrderSystem::Update(*m_Registry, deltaTime, m_Settings.terrain);
+    {
+        PROFILE_CPU("Upd: move orders");
+        MoveOrderSystem::Update(*m_Registry, deltaTime, m_Settings.terrain);
+    }
     DamageSystem::ProcessDeaths(*m_Registry, glm::vec3(0.0f), m_World.placementGrid, m_Settings.terrain.cellSize); // temporary respawn point
     if (VictorySystem::Update(*m_Registry, m_HadCatalyst) == GameResult::Lost) m_GameOver = true;
 
@@ -587,15 +608,22 @@ void Game::Update(float deltaTime) {
     m_FogTimer += deltaTime;
     if (m_FogTimer >= FOG_UPDATE_INTERVAL) {
         m_FogTimer = 0.0f;
+        PROFILE_CPU("Upd: fog of war");
         m_World.fog.Update(*m_Registry, PLAYER_TEAM);
         glm::vec3 c = m_Camera->GetIsoTarget();
         FogTexture *fogTex = m_RenderSystem->GetFogTexture();
         if (m_World.fog.ConsumeDirty() || fogTex->WindowNeedsMove(c)) fogTex->Update(m_World.fog, c);
     }
 
-    if (hasPlayer) UpdateChunkStreaming(focus);
+    if (hasPlayer) {
+        PROFILE_CPU("Upd: chunk streaming");
+        UpdateChunkStreaming(focus);
+    }
 
-    AnimationSystem::Update(*m_Registry, deltaTime);
+    {
+        PROFILE_CPU("Upd: animation");
+        AnimationSystem::Update(*m_Registry, deltaTime);
+    }
 }
 
 FrameContext Game::MakeFrameContext() {
