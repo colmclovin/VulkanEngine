@@ -15,6 +15,9 @@ namespace {
     constexpr float BASELINE_ISO_DISTANCE = 20.0f; // camera distance at which the load radius is 1x
     constexpr float BEHIND_RADIUS_FRACTION = 0.35f; // chunks behind the camera load out to 35% of the radius
     constexpr size_t MAX_DEPLETION_ENTRIES = 4;    // must match depletionEntries[] in chunk_generate_pass1.comp
+    // Chunks generated per frame. Zoomed out, panning or rotating can queue hundreds of chunks at once;
+    // generating them all in one command buffer can run past the OS GPU timeout (TDR) on weaker GPUs.
+    constexpr size_t MAX_GENERATIONS_PER_FRAME = 24;
 
     // Chunks within a radius of center that's full-size in front of the camera and shrinks behind it,
     // all scaled up by zoomFactor.
@@ -73,7 +76,8 @@ ChunkCoord ChunkManager::WorldToChunkCoord(glm::vec3 worldPos) {
 void ChunkManager::Update(glm::vec3 center, glm::vec3 cameraForward, float isoDistance, TerrainRenderer *terrainRenderer,
                           TreeRenderer *treeRenderer) {
     float zoomFactor = glm::clamp(isoDistance / BASELINE_ISO_DISTANCE, 1.0f, MAX_ZOOM_FACTOR);
-    std::vector<ChunkCoord> desired = ComputeDesiredChunks(WorldToChunkCoord(center), cameraForward, zoomFactor);
+    m_LastCenterChunk = WorldToChunkCoord(center);
+    std::vector<ChunkCoord> desired = ComputeDesiredChunks(m_LastCenterChunk, cameraForward, zoomFactor);
 
     // Allocate GPU slots for newly desired chunks and queue them for generation
     for (auto &coord : desired) {
@@ -128,22 +132,43 @@ void ChunkManager::BeginInitialLoad(glm::vec3 playerPos, glm::vec3 cameraForward
     m_InitialLoadTarget = ComputeDesiredChunks(WorldToChunkCoord(playerPos), cameraForward, 1.0f).size();
 }
 
+size_t ChunkManager::CountGeneratedChunks() const {
+    size_t n = 0;
+    for (auto &[coord, chunk] : m_LoadedChunks)
+        if (chunk.isGenerated) n++;
+    return n;
+}
+
+// Generation is spread over several frames, so count generated chunks, not just allocated ones
 bool ChunkManager::IsInitialLoadComplete() const {
-    return m_LoadedChunks.size() >= m_InitialLoadTarget;
+    return CountGeneratedChunks() >= m_InitialLoadTarget;
 }
 
 float ChunkManager::GetInitialLoadProgress() const {
     if (m_InitialLoadTarget == 0) return 1.0f;
-    return glm::clamp((float)m_LoadedChunks.size() / (float)m_InitialLoadTarget, 0.0f, 1.0f);
+    return glm::clamp((float)CountGeneratedChunks() / (float)m_InitialLoadTarget, 0.0f, 1.0f);
 }
 
 void ChunkManager::RecordPendingGeneration(VkCommandBuffer commandBuffer, ChunkGenerator *generator,
                                            TerrainRenderer *terrainRenderer, TreeRenderer *treeRenderer,
                                            const TerrainSettings &settings, const DepletionMap &depletionMap,
                                            const RemovedTreesMap &removedTreesMap) {
+    // Nearest chunks first; anything past this frame's budget waits for the next frame
+    const ChunkCoord c = m_LastCenterChunk;
+    auto distSq = [c](const ChunkCoord &a) { int dx = a.x - c.x, dz = a.z - c.z; return dx * dx + dz * dz; };
+    std::sort(m_PendingGpuGeneration.begin(), m_PendingGpuGeneration.end(),
+              [&](const ChunkCoord &a, const ChunkCoord &b) { return distSq(a) < distSq(b); });
+
+    std::vector<ChunkCoord> deferred;
+    size_t generatedThisFrame = 0;
     for (auto &coord : m_PendingGpuGeneration) {
         auto it = m_LoadedChunks.find(coord);
-        if (it == m_LoadedChunks.end() || it->second.isGenerated) continue;
+        if (it == m_LoadedChunks.end() || it->second.isGenerated) continue;   // unloaded meanwhile, or a duplicate
+        if (generatedThisFrame >= MAX_GENERATIONS_PER_FRAME) {
+            deferred.push_back(coord);
+            continue;
+        }
+        generatedThisFrame++;
 
         float chunkOriginX = coord.x * CHUNK_WORLD_SIZE;
         float chunkOriginZ = coord.z * CHUNK_WORLD_SIZE;
@@ -171,7 +196,7 @@ void ChunkManager::RecordPendingGeneration(VkCommandBuffer commandBuffer, ChunkG
         treeRenderer->UploadChunkBounds(it->second.treeSlot, glm::vec3(bounds), bounds.w);
         it->second.isGenerated = true;
     }
-    m_PendingGpuGeneration.clear();
+    m_PendingGpuGeneration = std::move(deferred);
 }
 
 void ChunkManager::RequestChunkRegeneration(ChunkCoord coord) {

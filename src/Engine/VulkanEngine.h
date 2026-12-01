@@ -16,8 +16,18 @@ public:
     void Init(const char *appName = "Vulkan App", uint32_t width = 1280, uint32_t height = 720);
     void Shutdown();
 
+    // BeginFrame starts the SCENE pass: an off-screen color + depth target at the render-scale resolution.
+    // BeginUIPass stretches the scene onto the window and starts the full-resolution UI pass (no depth).
+    // EndFrame calls BeginUIPass itself if nothing did, so a frame without UI still reaches the screen.
     bool BeginFrame(const std::function<void(VkCommandBuffer)>& preRenderPass = nullptr);
+    void BeginUIPass();
     void EndFrame();
+
+    // Fraction of the window resolution the 3D scene renders at (0.5 - 1.0). Applied at the next BeginFrame.
+    void SetRenderScale(float scale);
+    float GetRenderScale() const { return m_RenderScale; }
+    // Size of the scene target: use this (not GetSwapChainExtent) for viewports/scissors in the scene pass
+    VkExtent2D GetRenderExtent() const { return m_RenderExtent; }
     bool ShouldClose() const;
     void PollEvents() const;
 
@@ -138,6 +148,16 @@ private:
     VkImageView m_DepthImageView = VK_NULL_HANDLE;
     VkFormat m_DepthFormat = VK_FORMAT_D32_SFLOAT;
 
+    // Off-screen scene color target (render scale); depth above is the same size
+    VkImage m_SceneColorImage = VK_NULL_HANDLE;
+    VkDeviceMemory m_SceneColorMemory = VK_NULL_HANDLE;
+    VkImageView m_SceneColorView = VK_NULL_HANDLE;
+    VkExtent2D m_RenderExtent{};
+    float m_RenderScale = 1.0f;
+    float m_PendingRenderScale = 1.0f;
+    bool m_InUIPass = false;
+    VkFilter m_UpscaleFilter = VK_FILTER_LINEAR;
+
 
 
 
@@ -173,6 +193,8 @@ private:
     void CreateCommandBuffers();
     void CreateSyncObjects();
     void CreateDepthResources();
+    void CreateSceneTargets();     // computes m_RenderExtent, then creates the depth + scene color images
+    void DestroySceneTargets();
 
 
 

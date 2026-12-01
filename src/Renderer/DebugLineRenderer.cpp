@@ -171,9 +171,9 @@ void DebugLineRenderer::Render(const Camera3D &camera, float aspect) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Pipeline);
 
     VkExtent2D extent = m_Engine->GetSwapChainExtent();
-    VkViewport viewport{ 0, 0, (float)extent.width, (float)extent.height, 0, 1 };
+    VkViewport viewport{ 0, 0, (float)m_Engine->GetRenderExtent().width, (float)m_Engine->GetRenderExtent().height, 0, 1 };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
-    VkRect2D scissor{ { 0, 0 }, extent };
+    VkRect2D scissor{ { 0, 0 }, m_Engine->GetRenderExtent() };
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     glm::mat4 viewProj = camera.GetProjectionMatrix(aspect) * camera.GetActiveViewMatrix();

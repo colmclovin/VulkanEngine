@@ -5,6 +5,19 @@
 #include <iostream>
 #include <cstring>
 
+// Host-visible memory that also lives on the GPU if the device has any (always true on integrated GPUs;
+// on discrete GPUs it's the BAR / Resizable-BAR heap). Plain host-visible memory on a discrete GPU is system
+// RAM, which the tree vertex shaders would otherwise read across PCIe for every vertex of every tree.
+static VkMemoryPropertyFlags PreferredHostVisibleFlags(VulkanEngine* engine) {
+    const VkMemoryPropertyFlags ideal =
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkPhysicalDeviceMemoryProperties props;
+    vkGetPhysicalDeviceMemoryProperties(engine->GetPhysicalDevice(), &props);
+    for (uint32_t i = 0; i < props.memoryTypeCount; i++)
+        if ((props.memoryTypes[i].propertyFlags & ideal) == ideal) return ideal;
+    return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+}
+
 void TreeInstanceBufferPool::Init(VulkanEngine* engine, uint32_t maxTreesPerChunk, uint32_t maxChunks) {
     m_Engine = engine;
     m_MaxTreesPerChunk = maxTreesPerChunk;
@@ -13,12 +26,13 @@ void TreeInstanceBufferPool::Init(VulkanEngine* engine, uint32_t maxTreesPerChun
     VkDevice device = engine->GetDevice();
 
     VkDeviceSize instanceBufferSize = static_cast<VkDeviceSize>(maxTreesPerChunk) * maxChunks * sizeof(TreeInstanceGpuData);
-    // Host-visible since tree positions are generated on CPU (worker thread) and uploaded directly — no compute-write needed here,
-    // unlike terrain, which generates height/color entirely on GPU. This is a much simpler upload path.
+    // Written by tree_generate.comp, read by the tree vertex shaders every frame, and read back on the CPU
+    // (tree raycasts), so it stays host-visible — but preferably in GPU memory.
     engine->CreateBuffer(instanceBufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        PreferredHostVisibleFlags(engine),
         m_InstanceBuffer, m_InstanceBufferMemory);
     vkMapMemory(device, m_InstanceBufferMemory, 0, instanceBufferSize, 0, &m_InstanceBufferMapped);   // ADD — persistent map
+    std::memset(m_InstanceBufferMapped, 0, instanceBufferSize);   // new allocations aren't guaranteed to be zeroed
 
     VkDeviceSize metadataBufferSize = maxChunks * sizeof(TreeChunkGpuMetadata);
     engine->CreateBuffer(metadataBufferSize,
@@ -27,8 +41,10 @@ void TreeInstanceBufferPool::Init(VulkanEngine* engine, uint32_t maxTreesPerChun
         m_MetadataBuffer, m_MetadataBufferMemory);
     vkMapMemory(device, m_MetadataBufferMemory, 0, metadataBufferSize, 0, &m_MetadataBufferMapped);
 
-    TreeChunkGpuMetadata* metadata = static_cast<TreeChunkGpuMetadata*>(m_MetadataBufferMapped);
-    for (uint32_t i = 0; i < maxChunks; i++) metadata[i].isActive = 0;
+    // Zero EVERY field, not just isActive: the culler turns instanceCount straight into a draw's instance count,
+    // and a slot can be marked active (from the CPU) while an older in-flight frame still culls with it before
+    // its generation runs. Leftover garbage there = a draw of billions of trees = GPU hang.
+    std::memset(m_MetadataBufferMapped, 0, metadataBufferSize);
 
     m_SlotInUse.assign(maxChunks, false);
     for (uint32_t i = 0; i < maxChunks; i++) m_FreeSlots.push(i);
@@ -117,6 +133,7 @@ void TreeInstanceBufferPool::UploadBoundsOnly(uint32_t slot, glm::vec3 boundsCen
 void TreeInstanceBufferPool::ClearMetadata(uint32_t slot) {
     TreeChunkGpuMetadata* metadata = static_cast<TreeChunkGpuMetadata*>(m_MetadataBufferMapped);
     metadata[slot].isActive = 0;
+    metadata[slot].instanceCount = 0;   // the next chunk to use this slot shows no trees until its generation runs
 }
 
 

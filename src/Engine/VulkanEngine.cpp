@@ -1,6 +1,7 @@
 #include "VulkanEngine.h"
 #include "../Utils/Profiler.h"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -26,7 +27,7 @@ void VulkanEngine::Init(const char *appName, uint32_t width, uint32_t height) {
     CreateLogicalDevice();
     CreateSwapChain();
     CreateImageViews();
-    CreateDepthResources();
+    CreateSceneTargets();
     CreateCommandPool();
     CreateCommandBuffers();
     CreateSyncObjects();
@@ -107,7 +108,18 @@ bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRen
     ProcessPendingDestructions();   // ADD — free anything whose safe-to-destroy countdown has reached zero
     {
         PROFILE_CPU("Wait for GPU (fence)");   // high = GPU-bound: the CPU sits here waiting for the GPU
-        vkWaitForFences(m_Device, 1, &m_InFlightFences[m_CurrentFrame], VK_TRUE, UINT64_MAX);
+        VkResult waitResult = vkWaitForFences(m_Device, 1, &m_InFlightFences[m_CurrentFrame], VK_TRUE, UINT64_MAX);
+        // Device lost = the GPU hung (usually one frame took longer than the OS GPU timeout) and was reset.
+        // Nothing can be recovered after this; stop instead of spinning on a dead device.
+        if (waitResult == VK_ERROR_DEVICE_LOST)
+            throw std::runtime_error("GPU device lost (the GPU hung or was reset while waiting for a frame)");
+    }
+    if (m_PendingRenderScale != m_RenderScale) {
+        // Render scale changed: rebuild the scene targets. Rare (settings change), so a full wait is fine.
+        vkDeviceWaitIdle(m_Device);
+        m_RenderScale = m_PendingRenderScale;
+        DestroySceneTargets();
+        CreateSceneTargets();
     }
     VkResult result;
     {
@@ -141,15 +153,10 @@ bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRen
         preRenderPass(cmd);
     }
 
-    VkRenderingAttachmentInfo depthAttachment{};
-    depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    depthAttachment.imageView = m_DepthImageView;
-    depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depthAttachment.clearValue.depthStencil = { 1.0f, 0 };
+    m_InUIPass = false;
 
-    
+    // Scene targets: previous contents are discarded (UNDEFINED). The waits cover the previous frame's use of
+    // these shared images (depth writes, the scene color being read by its upscale blit).
     VkImageMemoryBarrier toDepth{};
     toDepth.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     toDepth.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -158,12 +165,11 @@ bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRen
     toDepth.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toDepth.image = m_DepthImage;
     toDepth.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
-    toDepth.srcAccessMask = 0;
-    toDepth.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-
+    toDepth.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    toDepth.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     vkCmdPipelineBarrier(cmd,
-        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         0, 0, nullptr, 0, nullptr, 1, &toDepth);
 
     VkImageMemoryBarrier toColor{};
@@ -172,28 +178,36 @@ bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRen
     toColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     toColor.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toColor.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toColor.image = m_SwapChainImages[m_CurrentImageIndex];
+    toColor.image = m_SceneColorImage;
     toColor.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     toColor.srcAccessMask = 0;
     toColor.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-
     vkCmdPipelineBarrier(cmd,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,   // matches semaphore wait stage
+        VK_PIPELINE_STAGE_TRANSFER_BIT,                  // last frame's upscale blit read this image
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         0, 0, nullptr, 0, nullptr, 1, &toColor);
 
+    VkRenderingAttachmentInfo depthAttachment{};
+    depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depthAttachment.imageView = m_DepthImageView;
+    depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.clearValue.depthStencil = { 1.0f, 0 };
+
     VkRenderingAttachmentInfo colorAttachment{};
     colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    colorAttachment.imageView = m_SwapChainImageViews[m_CurrentImageIndex];
+    colorAttachment.imageView = m_SceneColorView;
     colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     colorAttachment.clearValue.color = {
         { m_ClearColor.r, m_ClearColor.g, m_ClearColor.b, m_ClearColor.a }
     };
+
     VkRenderingInfo renderingInfo{};
     renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    renderingInfo.renderArea = { {0, 0}, m_SwapChainExtent };
+    renderingInfo.renderArea = { {0, 0}, m_RenderExtent };
     renderingInfo.layerCount = 1;
     renderingInfo.colorAttachmentCount = 1;
     renderingInfo.pColorAttachments = &colorAttachment;
@@ -203,9 +217,148 @@ bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRen
     return true;
 }
 
+void VulkanEngine::BeginUIPass() {
+    if (m_InUIPass) return;
+    m_InUIPass = true;
+    VkCommandBuffer cmd = m_CommandBuffers[m_CurrentFrame];
+    VkImage swapImage = m_SwapChainImages[m_CurrentImageIndex];
+
+    vkCmdEndRendering(cmd);   // end the scene pass
+
+    // Scene color -> blit source; swapchain image -> blit destination
+    VkImageMemoryBarrier pre[2]{};
+    pre[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pre[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    pre[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    pre[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    pre[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[0].image = m_SceneColorImage;
+    pre[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    pre[1] = pre[0];
+    pre[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre[1].srcAccessMask = 0;
+    pre[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    pre[1].image = swapImage;
+    vkCmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,   // TRANSFER = the acquire semaphore's wait stage
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr, 2, pre);
+
+    // Stretch the scene to the window (a plain copy when the render scale is 1)
+    VkImageBlit blit{};
+    blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    blit.srcOffsets[1] = { static_cast<int32_t>(m_RenderExtent.width), static_cast<int32_t>(m_RenderExtent.height), 1 };
+    blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    blit.dstOffsets[1] = { static_cast<int32_t>(m_SwapChainExtent.width), static_cast<int32_t>(m_SwapChainExtent.height), 1 };
+    vkCmdBlitImage(cmd, m_SceneColorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   swapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, m_UpscaleFilter);
+
+    VkImageMemoryBarrier toAttachment{};
+    toAttachment.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toAttachment.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toAttachment.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    toAttachment.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toAttachment.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    toAttachment.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toAttachment.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toAttachment.image = swapImage;
+    toAttachment.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &toAttachment);
+
+    // UI pass: full resolution, drawn over the upscaled scene, no depth
+    VkRenderingAttachmentInfo colorAttachment{};
+    colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    colorAttachment.imageView = m_SwapChainImageViews[m_CurrentImageIndex];
+    colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+    VkRenderingInfo renderingInfo{};
+    renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    renderingInfo.renderArea = { {0, 0}, m_SwapChainExtent };
+    renderingInfo.layerCount = 1;
+    renderingInfo.colorAttachmentCount = 1;
+    renderingInfo.pColorAttachments = &colorAttachment;
+    vkCmdBeginRendering(cmd, &renderingInfo);
+}
+
+void VulkanEngine::SetRenderScale(float scale) {
+    // Snap to 5% steps so dragging a slider doesn't rebuild the targets on every tiny change
+    scale = std::clamp(scale, 0.5f, 1.0f);
+    m_PendingRenderScale = std::round(scale * 20.0f) / 20.0f;
+}
+
+void VulkanEngine::CreateSceneTargets() {
+    m_RenderExtent.width = std::max(1u, static_cast<uint32_t>(std::lround(m_SwapChainExtent.width * m_RenderScale)));
+    m_RenderExtent.height = std::max(1u, static_cast<uint32_t>(std::lround(m_SwapChainExtent.height * m_RenderScale)));
+
+    CreateDepthResources();
+
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.extent = { m_RenderExtent.width, m_RenderExtent.height, 1 };
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.format = m_SwapChainImageFormat;   // same format as the window, so the blit is a straight resample
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateImage(m_Device, &imageInfo, nullptr, &m_SceneColorImage) != VK_SUCCESS)
+        throw std::runtime_error("Failed to create scene color image");
+
+    VkMemoryRequirements memReq;
+    vkGetImageMemoryRequirements(m_Device, m_SceneColorImage, &memReq);
+    VkMemoryAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocInfo.allocationSize = memReq.size;
+    allocInfo.memoryTypeIndex = FindMemoryType(memReq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    vkAllocateMemory(m_Device, &allocInfo, nullptr, &m_SceneColorMemory);
+    vkBindImageMemory(m_Device, m_SceneColorImage, m_SceneColorMemory, 0);
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = m_SceneColorImage;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = m_SwapChainImageFormat;
+    viewInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCreateImageView(m_Device, &viewInfo, nullptr, &m_SceneColorView);
+
+    // Smooth upscaling where the format supports it (virtually always), else nearest
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(m_PhysicalDevice, m_SwapChainImageFormat, &props);
+    m_UpscaleFilter = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+        ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+
+    std::cout << "Scene render target: " << m_RenderExtent.width << "x" << m_RenderExtent.height
+              << " (render scale " << m_RenderScale << ")" << std::endl;
+}
+
+void VulkanEngine::DestroySceneTargets() {
+    if (m_DepthImageView) vkDestroyImageView(m_Device, m_DepthImageView, nullptr);
+    if (m_DepthImage) vkDestroyImage(m_Device, m_DepthImage, nullptr);
+    if (m_DepthImageMemory) vkFreeMemory(m_Device, m_DepthImageMemory, nullptr);
+    if (m_SceneColorView) vkDestroyImageView(m_Device, m_SceneColorView, nullptr);
+    if (m_SceneColorImage) vkDestroyImage(m_Device, m_SceneColorImage, nullptr);
+    if (m_SceneColorMemory) vkFreeMemory(m_Device, m_SceneColorMemory, nullptr);
+    m_DepthImageView = VK_NULL_HANDLE;
+    m_DepthImage = VK_NULL_HANDLE;
+    m_DepthImageMemory = VK_NULL_HANDLE;
+    m_SceneColorView = VK_NULL_HANDLE;
+    m_SceneColorImage = VK_NULL_HANDLE;
+    m_SceneColorMemory = VK_NULL_HANDLE;
+}
+
 void VulkanEngine::EndFrame() {
     VkCommandBuffer cmd = m_CommandBuffers[m_CurrentFrame];
 
+    BeginUIPass();            // no-op if the UI pass already started; otherwise blits the scene in
     vkCmdEndRendering(cmd);   // NOT vkCmdEndRenderPass
 
     VkImageMemoryBarrier toPresent{};
@@ -232,7 +385,7 @@ void VulkanEngine::EndFrame() {
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 
     VkSemaphore waitSemaphores[] = { m_ImageAvailableSemaphores[m_CurrentFrame] };
-    VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+    VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_TRANSFER_BIT };   // first use of the swapchain image: the upscale blit
     submitInfo.waitSemaphoreCount = 1;
     submitInfo.pWaitSemaphores = waitSemaphores;
     submitInfo.pWaitDstStageMask = waitStages;
@@ -277,7 +430,7 @@ void VulkanEngine::CreateDepthResources() {
     VkImageCreateInfo imageInfo{};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.extent = { m_SwapChainExtent.width, m_SwapChainExtent.height, 1 };
+    imageInfo.extent = { m_RenderExtent.width, m_RenderExtent.height, 1 };
     imageInfo.mipLevels = 1;
     imageInfo.arrayLayers = 1;
     imageInfo.format = m_DepthFormat;
@@ -603,7 +756,7 @@ void VulkanEngine::CreateSwapChain() {
     createInfo.imageColorSpace = surfaceFormat.colorSpace;
     createInfo.imageExtent = extent;
     createInfo.imageArrayLayers = 1;
-    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;   // scene is blitted in
 
     QueueFamilyIndices indices = FindQueueFamilies(m_PhysicalDevice);
     uint32_t queueFamilyIndices[] = { indices.graphicsFamily.value(), indices.presentFamily.value() };
@@ -652,7 +805,7 @@ void VulkanEngine::RecreateSwapChain() {
 
     CreateSwapChain();
     CreateImageViews();
-    CreateDepthResources();
+    CreateSceneTargets();
 
     m_RenderFinishedSemaphores.resize(m_SwapChainImages.size());     
     VkSemaphoreCreateInfo semaphoreInfo{};
@@ -674,9 +827,7 @@ void VulkanEngine::RecreateSwapChain() {
 }
 
 void VulkanEngine::CleanupSwapChain() {
-    vkDestroyImageView(m_Device, m_DepthImageView, nullptr);
-    vkDestroyImage(m_Device, m_DepthImage, nullptr);
-    vkFreeMemory(m_Device, m_DepthImageMemory, nullptr);
+    DestroySceneTargets();
 
     for (auto imageView : m_SwapChainImageViews) {
         vkDestroyImageView(m_Device, imageView, nullptr);

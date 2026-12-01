@@ -174,9 +174,9 @@ void FogLayerRenderer::Record(VkCommandBuffer cmd, const glm::mat4 &viewProj, gl
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Layout, 0, 1, &m_Set, 0, nullptr);
 
     VkExtent2D extent = m_Engine->GetSwapChainExtent();
-    VkViewport viewport{ 0, 0, (float)extent.width, (float)extent.height, 0, 1 };
+    VkViewport viewport{ 0, 0, (float)m_Engine->GetRenderExtent().width, (float)m_Engine->GetRenderExtent().height, 0, 1 };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
-    VkRect2D scissor{ { 0, 0 }, extent };
+    VkRect2D scissor{ { 0, 0 }, m_Engine->GetRenderExtent() };
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     // The shader marches down from the slab's top, so it has to stay below the camera (matters when zoomed right in)

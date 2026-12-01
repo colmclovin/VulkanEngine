@@ -17,6 +17,7 @@
 #include "../World/WorldGenerator.h"
 #include "../Utils/GpuNoiseMatch.h"
 #include "../Utils/Profiler.h"
+#include "../Utils/StallWatchdog.h"
 #include "../Systems/InteractionSystem.h"
 #include "../Systems/PlacementSystem.h"
 #include "../Systems/MinerSystem.h"
@@ -67,6 +68,8 @@ void Game::Run() {
 
     while (m_IsRunning && !m_VulkanEngine->ShouldClose()) {
         Profiler::Get().BeginFrame();
+        StallWatchdog::Heartbeat();
+        m_VulkanEngine->SetRenderScale(m_Settings.graphics.renderScale);   // rebuilds the scene target only when it changes
         m_VulkanEngine->PollEvents();
         m_Input.Update(m_VulkanEngine->GetWindow());
 

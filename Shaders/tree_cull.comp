@@ -1,6 +1,10 @@
 #version 450
-// Per tree-chunk frustum culling. Each visible chunk gets one indirect draw command per tree submesh
-// (bark, leaves, ...), written to that submesh's command buffer. Supports up to 4 submeshes.
+// Per tree-chunk culling + level-of-detail pick. Each visible chunk gets one indirect draw command per tree
+// submesh (bark, leaves, ...), written to that submesh's command buffer. Supports up to 4 submeshes.
+// The same shader runs twice a frame: once for the camera and once for the shadow map (light frustum,
+// usually with a coarser minimum LOD).
+
+#define TREE_LOD_COUNT 3   // MUST match TREE_LOD_COUNT in TreeLod.h
 
 struct TreeChunkMetadata {
     vec4 boundsCenterAndRadius;
@@ -34,11 +38,18 @@ layout(std430, binding = 6) buffer DrawCount1 { uint drawCount1; };
 layout(std430, binding = 7) buffer DrawCount2 { uint drawCount2; };
 layout(std430, binding = 8) buffer DrawCount3 { uint drawCount3; };
 
+// Index range per [submesh * TREE_LOD_COUNT + lod]: x = indexCount, y = firstIndex
+layout(std430, binding = 9) readonly buffer LodTable { uvec2 lodRanges[]; };
+
 layout(push_constant) uniform PushConstants {
     vec4 frustumPlanes[6];
+    vec4 eyeAndLod1;        // xyz = camera eye, w = distance where LOD 1 starts
+    vec4 focusAndLod2;      // xyz = point the camera looks at (on the ground), w = distance where LOD 2 starts
+    float maxDrawDistance;  // horizontal distance from the focus point; <= 0 means unlimited
+    uint minLod;            // never draw finer than this (shadows use 1 or 2)
     uint maxChunks;
     uint numSubmeshes;
-    uvec2 submeshInfo[4];   // x = indexCount, y = firstIndex
+    uint maxInstancesPerChunk;   // a chunk can never have more trees than its slot holds
 } pc;
 
 bool SphereInFrustum(vec3 center, float radius) {
@@ -48,11 +59,12 @@ bool SphereInFrustum(vec3 center, float radius) {
     return true;
 }
 
-DrawCommand MakeCommand(uint submesh, TreeChunkMetadata chunk) {
+DrawCommand MakeCommand(uint submesh, uint lod, TreeChunkMetadata chunk) {
+    uvec2 range = lodRanges[submesh * TREE_LOD_COUNT + lod];
     DrawCommand cmd;
-    cmd.indexCount = pc.submeshInfo[submesh].x;
-    cmd.instanceCount = chunk.instanceCount;
-    cmd.firstIndex = pc.submeshInfo[submesh].y;
+    cmd.indexCount = range.x;
+    cmd.instanceCount = min(chunk.instanceCount, pc.maxInstancesPerChunk);   // guard against bad metadata
+    cmd.firstIndex = range.y;
     cmd.vertexOffset = 0;
     cmd.firstInstance = chunk.firstInstance;
     return cmd;
@@ -64,10 +76,24 @@ void main() {
 
     TreeChunkMetadata chunk = chunks[idx];
     if (chunk.isActive == 0 || chunk.instanceCount == 0) return;
-    if (!SphereInFrustum(chunk.boundsCenterAndRadius.xyz, chunk.boundsCenterAndRadius.w)) return;
+    vec3 center = chunk.boundsCenterAndRadius.xyz;
+    if (!SphereInFrustum(center, chunk.boundsCenterAndRadius.w)) return;
 
-    if (pc.numSubmeshes > 0) commands0[atomicAdd(drawCount0, 1)] = MakeCommand(0, chunk);
-    if (pc.numSubmeshes > 1) commands1[atomicAdd(drawCount1, 1)] = MakeCommand(1, chunk);
-    if (pc.numSubmeshes > 2) commands2[atomicAdd(drawCount2, 1)] = MakeCommand(2, chunk);
-    if (pc.numSubmeshes > 3) commands3[atomicAdd(drawCount3, 1)] = MakeCommand(3, chunk);
+    if (pc.maxDrawDistance > 0.0) {
+        // Chunk spheres are tall (they cover the whole height band), so use the horizontal distance
+        // to the chunk's nearest edge (~half a chunk = 16 units, plus canopy overhang)
+        float flatDist = length(center.xz - pc.focusAndLod2.xz) - 20.0;
+        if (flatDist > pc.maxDrawDistance) return;
+    }
+
+    // Distance from the eye approximates how big the trees are on screen: zooming out pushes everything
+    // to the cheaper levels automatically
+    float eyeDist = length(center - pc.eyeAndLod1.xyz);
+    uint lod = eyeDist < pc.eyeAndLod1.w ? 0u : (eyeDist < pc.focusAndLod2.w ? 1u : 2u);
+    lod = min(max(lod, pc.minLod), uint(TREE_LOD_COUNT - 1));
+
+    if (pc.numSubmeshes > 0) commands0[atomicAdd(drawCount0, 1)] = MakeCommand(0, lod, chunk);
+    if (pc.numSubmeshes > 1) commands1[atomicAdd(drawCount1, 1)] = MakeCommand(1, lod, chunk);
+    if (pc.numSubmeshes > 2) commands2[atomicAdd(drawCount2, 1)] = MakeCommand(2, lod, chunk);
+    if (pc.numSubmeshes > 3) commands3[atomicAdd(drawCount3, 1)] = MakeCommand(3, lod, chunk);
 }

@@ -15,6 +15,17 @@ namespace glm {
 	}
 }
 
+void GraphicsSettings::ApplyPreset(int p) {
+	preset = p;
+	switch (p) {
+	case Low:    treeDetailDistance = 25.0f;  treeDrawDistance = 450.0f; treeShadows = ShadowsLow;    shadowDistance = 150.0f; renderScale = 0.70f; break;
+	case Medium: treeDetailDistance = 45.0f;  treeDrawDistance = 0.0f;   treeShadows = ShadowsLow;    shadowDistance = 300.0f; renderScale = 0.85f; break;
+	case High:   treeDetailDistance = 70.0f;  treeDrawDistance = 0.0f;   treeShadows = ShadowsMedium; shadowDistance = 500.0f; renderScale = 1.0f;  break;
+	case Ultra:  treeDetailDistance = 140.0f; treeDrawDistance = 0.0f;   treeShadows = ShadowsHigh;   shadowDistance = 500.0f; renderScale = 1.0f;  break;
+	default: break;   // Custom: keep whatever the sliders say
+	}
+}
+
 void GameSettings::SaveToFile(const std::string& path) const {
 	nlohmann::json j;
 	j["freeFlyMoveSpeed"] = freeFlyMoveSpeed;
@@ -34,6 +45,14 @@ void GameSettings::SaveToFile(const std::string& path) const {
 	j["MasterVolume"] = masterVolume;
 	j["MusicVolume"] = musicVolume;
 	j["SFXVolume"] = sfxVolume;
+	j["graphics"] = {
+		{ "preset", graphics.preset },
+		{ "treeDetailDistance", graphics.treeDetailDistance },
+		{ "treeDrawDistance", graphics.treeDrawDistance },
+		{ "treeShadows", graphics.treeShadows },
+		{ "shadowDistance", graphics.shadowDistance },
+		{ "renderScale", graphics.renderScale },
+	};
 
 	std::ofstream file(path);
 	if (!file.is_open()) {
@@ -75,6 +94,16 @@ GameSettings GameSettings::LoadFromFile(const std::string& path) {
 		if (j.contains("terrain")) settings.terrain = j.at("terrain").get<TerrainSettings>();
 		settings.wireframeMode = j.value("wireframeMode", settings.wireframeMode);
 		if (j.contains("clearColor")) settings.clearColor = j.at("clearColor").get<glm::vec4>();
+		if (j.contains("graphics")) {
+			const auto &g = j.at("graphics");
+			GraphicsSettings &gs = settings.graphics;
+			gs.preset = g.value("preset", gs.preset);
+			gs.treeDetailDistance = g.value("treeDetailDistance", gs.treeDetailDistance);
+			gs.treeDrawDistance = g.value("treeDrawDistance", gs.treeDrawDistance);
+			gs.treeShadows = g.value("treeShadows", gs.treeShadows);
+			gs.shadowDistance = g.value("shadowDistance", gs.shadowDistance);
+			gs.renderScale = g.value("renderScale", gs.renderScale);
+		}
 
 		std::cout << "Settings loaded from " << path << std::endl;
 	}

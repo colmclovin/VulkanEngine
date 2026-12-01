@@ -26,7 +26,7 @@ void ImGuiVulkanUtil::Init(GLFWwindow* window, VkInstance instance, VkFormat col
     pipelineRenderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     pipelineRenderingInfo.colorAttachmentCount = 1;
     pipelineRenderingInfo.pColorAttachmentFormats = &colorFormat;
-    pipelineRenderingInfo.depthAttachmentFormat = m_Engine->GetDepthFormat();
+    pipelineRenderingInfo.depthAttachmentFormat = VK_FORMAT_UNDEFINED;   // UI pass has no depth (see VulkanEngine::BeginUIPass)
 
     ImGui_ImplVulkan_InitInfo initInfo{};
     initInfo.ApiVersion = VK_API_VERSION_1_3;
@@ -62,6 +62,7 @@ void ImGuiVulkanUtil::NewFrame() {
 }
 
 void ImGuiVulkanUtil::RenderDrawData(VkCommandBuffer commandBuffer) {
+    m_Engine->BeginUIPass();   // UI draws at full window resolution, over the upscaled scene
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), commandBuffer);
 }

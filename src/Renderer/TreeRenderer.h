@@ -21,10 +21,9 @@ struct TreeSubmesh {
     VkSampler textureSampler;
 };
 struct TreeSubmeshRenderInfo {
-    uint32_t indexCount;
-    uint32_t firstIndex;
-    VkImageView textureView;
-    VkSampler textureSampler;
+    TreeSubmeshLods lods{};   // index range per detail level (see TreeLod.h)
+    VkImageView textureView = VK_NULL_HANDLE;
+    VkSampler textureSampler = VK_NULL_HANDLE;
 };
 
 class TreeRenderer {
@@ -40,7 +39,10 @@ public:
     void ProcessPendingFrees();
     void UploadChunkBounds(uint32_t slot, glm::vec3 boundsCenter, float boundsRadius);
 
-    void RecordCullingPass(VkCommandBuffer commandBuffer, const Frustum& frustum);
+    // Culls + picks LODs for the camera view and (if shadowMinLod >= 0) for the shadow map. Must be recorded
+    // before RecordShadowPass and RecordDraw. shadowMinLod < 0 turns tree shadows off.
+    void RecordCullingPass(VkCommandBuffer commandBuffer, const Frustum& cameraFrustum, const Frustum& lightFrustum,
+                           const TreeCullParams& params, int shadowMinLod);
     void RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& camera, DayNightCycle& dayNightCycle,
         const glm::mat4& lightSpaceMatrix, const std::vector<PointLight>& activeLights);
     std::vector<TreeInstanceReadback> ReadBackChunkInstances(uint32_t slot) const { return m_Pool.ReadBackChunkInstances(slot); }
@@ -53,11 +55,12 @@ private:
     VkPipelineLayout m_ShadowPipelineLayout = VK_NULL_HANDLE;
     VulkanEngine* m_Engine;
     TreeInstanceBufferPool m_Pool;
-    TreeCuller m_Culler;
+    TreeCuller m_Culler;         // camera view
+    TreeCuller m_ShadowCuller;   // light view: trees off-screen can still cast shadows on-screen
+    bool m_ShadowsEnabled = true;
 
     VkBuffer m_TreeVertexBuffer = VK_NULL_HANDLE;   // the actual tree MESH — shared by every instance, NOT per-chunk generated
     VkBuffer m_TreeIndexBuffer = VK_NULL_HANDLE;
-    uint32_t m_TreeIndexCount = 0;
     VkImageView m_DefaultTextureView = VK_NULL_HANDLE;
     VkSampler m_DefaultTextureSampler = VK_NULL_HANDLE;
     VkPipeline m_Pipeline = VK_NULL_HANDLE;

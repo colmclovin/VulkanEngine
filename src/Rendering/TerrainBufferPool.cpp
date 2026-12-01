@@ -36,11 +36,8 @@ void TerrainBufferPool::Init(VulkanEngine* engine, uint32_t vertsPerChunk, uint3
         m_MetadataBuffer, m_MetadataBufferMemory);
     vkMapMemory(device, m_MetadataBufferMemory, 0, metadataBufferSize, 0, &m_MetadataBufferMapped);
 
-    // Initialize every slot as inactive
-    ChunkGpuMetadata* metadata = static_cast<ChunkGpuMetadata*>(m_MetadataBufferMapped);
-    for (uint32_t i = 0; i < maxChunks; i++) {
-        metadata[i].isActive = 0;
-    }
+    // Initialize every slot as inactive, with every field zeroed (new allocations aren't guaranteed to be)
+    std::memset(m_MetadataBufferMapped, 0, metadataBufferSize);
 
     std::cout << "TerrainBufferPool initialized: " << maxChunks << " slots, "
         << (vertexBufferSize / (1024.0 * 1024.0)) << " MB vertex buffer, "

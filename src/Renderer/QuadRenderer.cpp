@@ -55,15 +55,15 @@ void QuadRenderer::Render(entt::registry &registry) {
     VkViewport viewport{};
     viewport.x = 0.0f;
     viewport.y = 0.0f;
-    viewport.width = static_cast<float>(extent.width);
-    viewport.height = static_cast<float>(extent.height);
+    viewport.width = static_cast<float>(m_Engine->GetRenderExtent().width);   // scene target; sprite math stays in window pixels
+    viewport.height = static_cast<float>(m_Engine->GetRenderExtent().height);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
     vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
 
     VkRect2D scissor{};
     scissor.offset = { 0, 0 };
-    scissor.extent = extent;
+    scissor.extent = m_Engine->GetRenderExtent();
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
     // Render all sprite components, sorted by layer

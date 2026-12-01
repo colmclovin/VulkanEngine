@@ -23,9 +23,10 @@ void TreeRenderer::Init(uint32_t maxTreesPerChunk, uint32_t maxChunks, ShadowMap
     m_DefaultTextureSampler = defaultTextureSampler;
     m_Pool.Init(m_Engine, maxTreesPerChunk, maxChunks);
 
-    std::vector<TreeSubmeshInfo> cullerSubmeshInfo;   // CHANGED — build the culler-facing submesh list
-    for (auto& s : submeshes) cullerSubmeshInfo.push_back({ s.indexCount, s.firstIndex });
+    std::vector<TreeSubmeshLods> cullerSubmeshInfo;
+    for (auto& s : submeshes) cullerSubmeshInfo.push_back(s.lods);
     m_Culler.Init(m_Engine, &m_Pool, maxChunks, cullerSubmeshInfo);
+    m_ShadowCuller.Init(m_Engine, &m_Pool, maxChunks, cullerSubmeshInfo);
 
     CreateGraphicsPipeline();
     CreateShadowPipeline();
@@ -104,9 +105,18 @@ void TreeRenderer::UploadChunkBounds(uint32_t slot, glm::vec3 boundsCenter, floa
     m_Pool.UploadBoundsOnly(slot, boundsCenter, boundsRadius);   // NEW small helper — see note below
 }
 
-void TreeRenderer::RecordCullingPass(VkCommandBuffer commandBuffer, const Frustum& frustum) {
-    m_Culler.RecordCullingCommands(commandBuffer, frustum);
+void TreeRenderer::RecordCullingPass(VkCommandBuffer commandBuffer, const Frustum& cameraFrustum, const Frustum& lightFrustum,
+                                     const TreeCullParams& params, int shadowMinLod) {
+    m_Culler.RecordCullingCommands(commandBuffer, cameraFrustum, params);
+    m_ShadowsEnabled = shadowMinLod >= 0;
+    if (m_ShadowsEnabled) {
+        TreeCullParams shadowParams = params;
+        shadowParams.minLod = static_cast<uint32_t>(shadowMinLod);
+        m_ShadowCuller.RecordCullingCommands(commandBuffer, lightFrustum, shadowParams);
+    }
+    // Make the compute-written draw commands visible to the indirect draws
     m_Culler.RecordBarrier(commandBuffer);
+    if (m_ShadowsEnabled) m_ShadowCuller.RecordBarrier(commandBuffer);
 }
 
 void TreeRenderer::RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& camera, DayNightCycle& dayNightCycle,
@@ -134,9 +144,9 @@ void TreeRenderer::RecordDraw(VkCommandBuffer commandBuffer, const Camera3D& cam
         1, 1, &m_InstanceDescSet, 0, nullptr);   // ADD — was missing entirely
 
 
-    VkViewport viewport{ 0, 0, (float)extent.width, (float)extent.height, 0, 1 };
+    VkViewport viewport{ 0, 0, (float)m_Engine->GetRenderExtent().width, (float)m_Engine->GetRenderExtent().height, 0, 1 };
     vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-    VkRect2D scissor{ {0,0}, extent };
+    VkRect2D scissor{ {0,0}, m_Engine->GetRenderExtent() };
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
     VkBuffer vertexBuffers[] = { m_TreeVertexBuffer };
@@ -488,6 +498,7 @@ void TreeRenderer::CreateShadowPipeline() {
 }
 
 void TreeRenderer::RecordShadowPass(VkCommandBuffer commandBuffer, const glm::mat4& lightSpaceMatrix) {
+    if (!m_ShadowsEnabled) return;
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_ShadowPipeline);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_ShadowPipelineLayout, 0, 1, &m_InstanceDescSet, 0, nullptr);
     vkCmdPushConstants(commandBuffer, m_ShadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &lightSpaceMatrix);
@@ -497,16 +508,17 @@ void TreeRenderer::RecordShadowPass(VkCommandBuffer commandBuffer, const glm::ma
     vkCmdBindVertexBuffers(commandBuffer, 0, 1, vertexBuffers, offsets);
     vkCmdBindIndexBuffer(commandBuffer, m_TreeIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
 
-    for (uint32_t s = 0; s < m_Culler.GetSubmeshCount(); s++) {
+    for (uint32_t s = 0; s < m_ShadowCuller.GetSubmeshCount(); s++) {
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_ShadowPipelineLayout, 1, 1,
                                 &m_SubmeshTextureDescSets[s], 0, nullptr);
-        vkCmdDrawIndexedIndirectCount(commandBuffer, m_Culler.GetDrawCommandBuffer(s), 0,
-            m_Culler.GetDrawCountBuffer(s), 0, m_MaxChunks, sizeof(GpuDrawCommand));
+        vkCmdDrawIndexedIndirectCount(commandBuffer, m_ShadowCuller.GetDrawCommandBuffer(s), 0,
+            m_ShadowCuller.GetDrawCountBuffer(s), 0, m_MaxChunks, sizeof(GpuDrawCommand));
     }
 }
 void TreeRenderer::Shutdown() {
     VkDevice device = m_Engine->GetDevice();
     m_Culler.Shutdown(device);
+    m_ShadowCuller.Shutdown(device);
     m_Pool.Shutdown(device);
     for (VkPipeline p : { m_Pipeline, m_ShadowPipeline })
         if (p) vkDestroyPipeline(device, p, nullptr);

@@ -260,6 +260,8 @@
     <ClCompile Include="src\Rendering\TerrainBufferPool.cpp" />
     <ClCompile Include="src\Rendering\Texture.cpp" />
     <ClCompile Include="src\Rendering\TreeCuller.cpp" />
+    <ClCompile Include="src\Rendering\TreeLod.cpp" />
+    <ClCompile Include="src\Utils\StallWatchdog.cpp" />
     <ClCompile Include="src\Rendering\TreeInstanceBufferPool.cpp" />
     <ClCompile Include="src\Systems\AnimationSystem.cpp" />
     <ClCompile Include="src\Systems\AssemblerSystem.cpp" />
@@ -393,6 +395,8 @@
     <ClInclude Include="src\Rendering\TerrainBufferPool.h" />
     <ClInclude Include="src\Rendering\Texture.h" />
     <ClInclude Include="src\Rendering\TreeCuller.h" />
+    <ClInclude Include="src\Rendering\TreeLod.h" />
+    <ClInclude Include="src\Utils\StallWatchdog.h" />
     <ClInclude Include="src\Rendering\TreeInstanceBufferPool.h" />
     <ClInclude Include="src\Rendering\Vertex.h" />
     <ClInclude Include="src\Systems\AnimationSystem.h" />

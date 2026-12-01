@@ -124,9 +124,9 @@ void MeshRenderer::Render(entt::registry &registry, const Camera3D &camera, bool
     VkExtent2D extent = m_Engine->GetSwapChainExtent();
     float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
 
-    VkViewport viewport{ 0.0f, 0.0f, (float)extent.width, (float)extent.height, 0.0f, 1.0f };
+    VkViewport viewport{ 0.0f, 0.0f, (float)m_Engine->GetRenderExtent().width, (float)m_Engine->GetRenderExtent().height, 0.0f, 1.0f };
     vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-    VkRect2D scissor{ { 0, 0 }, extent };
+    VkRect2D scissor{ { 0, 0 }, m_Engine->GetRenderExtent() };
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
     glm::mat4 view = camera.GetActiveViewMatrix();

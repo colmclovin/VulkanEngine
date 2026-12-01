@@ -20,6 +20,7 @@ private:
     void DrawCrafting(entt::registry& registry, entt::entity player);
     void DrawEntityList(entt::registry& registry);
     void DrawSettingsTab(Camera3D* camera, GameSettings& settings, AudioEngine* audioEngine);
+    void DrawGraphicsSettings(GameSettings& settings);
     void DrawInventory(entt::registry &registry, entt::entity player, ItemId &selectedItem); 
     bool m_ShowDemo = false;
     bool m_RegenerateTerrainRequested = false;   // set true when user clicks "Regenerate"

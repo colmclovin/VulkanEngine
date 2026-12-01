@@ -4,8 +4,24 @@
 #include "GpuDrawCommand.h"
 #include <stdexcept>
 #include <iostream>
+#include <cstring>
 
-void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32_t maxChunks, const std::vector<TreeSubmeshInfo>& submeshes) {
+namespace {
+    // Layout MUST match the push_constant block in tree_cull.comp
+    struct CullPushData {
+        glm::vec4 planes[6];
+        glm::vec4 eyeAndLod1;
+        glm::vec4 focusAndLod2;
+        float maxDrawDistance;
+        uint32_t minLod;
+        uint32_t maxChunks;
+        uint32_t numSubmeshes;
+        uint32_t maxInstancesPerChunk;
+    };
+    static_assert(sizeof(CullPushData) == 148, "CullPushData must match tree_cull.comp");
+}
+
+void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32_t maxChunks, const std::vector<TreeSubmeshLods>& submeshes) {
     m_Engine = engine;
     m_Pool = pool;
     m_MaxChunks = maxChunks;
@@ -33,14 +49,31 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_DrawCountBuffers[i], m_DrawCountMemories[i]);
     }
 
+    // LOD table: tiny and written once, so a host-visible buffer is fine
+    {
+        std::vector<glm::uvec2> table(MAX_SUBMESHES * TREE_LOD_COUNT, glm::uvec2(0));
+        for (size_t s = 0; s < submeshes.size(); s++)
+            for (uint32_t lod = 0; lod < TREE_LOD_COUNT; lod++)
+                table[s * TREE_LOD_COUNT + lod] = glm::uvec2(submeshes[s][lod].indexCount, submeshes[s][lod].firstIndex);
+
+        VkDeviceSize tableSize = table.size() * sizeof(glm::uvec2);
+        engine->CreateBuffer(tableSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_LodTableBuffer, m_LodTableMemory);
+        void* mapped = nullptr;
+        vkMapMemory(device, m_LodTableMemory, 0, tableSize, 0, &mapped);
+        std::memcpy(mapped, table.data(), tableSize);
+        vkUnmapMemory(device, m_LodTableMemory);
+    }
+
     // Descriptor layout (matches tree_cull.comp): binding 0 = metadata,
-    // 1..4 = draw commands for submesh 0..3, 5..8 = draw counts for submesh 0..3
+    // 1..4 = draw commands for submesh 0..3, 5..8 = draw counts for submesh 0..3, 9 = LOD table
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     bindings.push_back({ 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
     for (uint32_t i = 0; i < numSubmeshes; i++)
         bindings.push_back({ 1 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
     for (uint32_t i = 0; i < numSubmeshes; i++)
         bindings.push_back({ 1 + numSubmeshes + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
+    bindings.push_back({ 1 + 2 * numSubmeshes, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -68,6 +101,7 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
     bufferInfos.push_back({ pool->GetMetadataBuffer(), 0, VK_WHOLE_SIZE });
     for (uint32_t i = 0; i < numSubmeshes; i++) bufferInfos.push_back({ m_DrawCommandBuffers[i], 0, VK_WHOLE_SIZE });
     for (uint32_t i = 0; i < numSubmeshes; i++) bufferInfos.push_back({ m_DrawCountBuffers[i], 0, VK_WHOLE_SIZE });
+    bufferInfos.push_back({ m_LodTableBuffer, 0, VK_WHOLE_SIZE });
 
     std::vector<VkWriteDescriptorSet> writes(bindings.size());
     for (size_t i = 0; i < bindings.size(); i++) {
@@ -81,16 +115,10 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
     }
     vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
-    struct PushData {
-        glm::vec4 planes[6];
-        uint32_t maxChunks;
-        uint32_t numSubmeshes;
-        glm::uvec2 submeshInfo[4];   // supports up to 4 submeshes; x=indexCount, y=firstIndex
-    };
     VkPushConstantRange pushRange{};
     pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pushRange.offset = 0;
-    pushRange.size = sizeof(PushData);
+    pushRange.size = sizeof(CullPushData);
 
     VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
     pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -119,16 +147,22 @@ void TreeCuller::Init(VulkanEngine* engine, TreeInstanceBufferPool* pool, uint32
     }
     vkDestroyShaderModule(device, shaderModule, nullptr);
 
-    std::cout << "TreeCuller initialized (" << m_Submeshes.size() << " submeshes)" << std::endl;
+    std::cout << "TreeCuller initialized (" << m_Submeshes.size() << " submeshes, " << TREE_LOD_COUNT << " LODs)" << std::endl;
 }
 
-void TreeCuller::RecordCullingCommands(VkCommandBuffer commandBuffer, const Frustum& frustum) {
+void TreeCuller::RecordCullingCommands(VkCommandBuffer commandBuffer, const Frustum& frustum, const TreeCullParams& params) {
+    // The draw buffers are shared by every frame in flight: wait until the previous frame's indirect draws
+    // have consumed them before clearing and rewriting (write-after-read needs only an execution dependency)
+    vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 0, nullptr);
+
     for (auto& buf : m_DrawCountBuffers) {
         vkCmdFillBuffer(commandBuffer, buf, 0, sizeof(uint32_t), 0);
     }
 
     std::vector<VkBufferMemoryBarrier> fillBarriers(m_DrawCountBuffers.size());
     for (size_t i = 0; i < fillBarriers.size(); i++) {
+        fillBarriers[i] = {};
         fillBarriers[i].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         fillBarriers[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         fillBarriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -144,20 +178,17 @@ void TreeCuller::RecordCullingCommands(VkCommandBuffer commandBuffer, const Frus
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_Pipeline);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_PipelineLayout, 0, 1, &m_DescriptorSet, 0, nullptr);
 
-    struct PushData {
-        glm::vec4 planes[6];
-        uint32_t maxChunks;
-        uint32_t numSubmeshes;
-        glm::uvec2 submeshInfo[4];
-    } pushData{};
+    CullPushData pushData{};
     for (int i = 0; i < 6; i++) pushData.planes[i] = frustum.planes[i];
+    pushData.eyeAndLod1 = glm::vec4(params.eye, params.lod1Distance);
+    pushData.focusAndLod2 = glm::vec4(params.focus, params.lod2Distance);
+    pushData.maxDrawDistance = params.maxDrawDistance;
+    pushData.minLod = params.minLod;
     pushData.maxChunks = m_MaxChunks;
     pushData.numSubmeshes = static_cast<uint32_t>(m_Submeshes.size());
-    for (size_t i = 0; i < m_Submeshes.size() && i < 4; i++) {
-        pushData.submeshInfo[i] = glm::uvec2(m_Submeshes[i].indexCount, m_Submeshes[i].firstIndex);
-    }
+    pushData.maxInstancesPerChunk = m_Pool->GetMaxTreesPerChunk();
 
-    vkCmdPushConstants(commandBuffer, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushData), &pushData);
+    vkCmdPushConstants(commandBuffer, m_PipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CullPushData), &pushData);
 
     uint32_t groupCount = (m_MaxChunks + 63) / 64;
     vkCmdDispatch(commandBuffer, groupCount, 1, 1);
@@ -194,4 +225,15 @@ void TreeCuller::Shutdown(VkDevice device) {
         vkDestroyBuffer(device, m_DrawCountBuffers[i], nullptr);
         vkFreeMemory(device, m_DrawCountMemories[i], nullptr);
     }
+    if (m_LodTableBuffer != VK_NULL_HANDLE) {
+        vkDestroyBuffer(device, m_LodTableBuffer, nullptr);
+        vkFreeMemory(device, m_LodTableMemory, nullptr);
+    }
+    m_Pipeline = VK_NULL_HANDLE;
+    m_PipelineLayout = VK_NULL_HANDLE;
+    m_DescriptorPool = VK_NULL_HANDLE;
+    m_DescriptorSetLayout = VK_NULL_HANDLE;
+    m_LodTableBuffer = VK_NULL_HANDLE;
+    m_DrawCommandBuffers.clear();
+    m_DrawCountBuffers.clear();
 }

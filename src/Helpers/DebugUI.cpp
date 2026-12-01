@@ -106,7 +106,49 @@ void DebugUI::DrawEntityList(entt::registry& registry) {
     }
 }
 
+void DebugUI::DrawGraphicsSettings(GameSettings& settings) {
+    GraphicsSettings &g = settings.graphics;
+    bool changed = false;
+
+    const char *presets[] = { "Low", "Medium", "High", "Ultra", "Custom" };
+    int preset = g.preset;
+    if (ImGui::Combo("Quality Preset", &preset, presets, IM_ARRAYSIZE(presets))) g.ApplyPreset(preset);
+
+    int scalePercent = static_cast<int>(g.renderScale * 100.0f + 0.5f);
+    if (ImGui::SliderInt("Render Scale", &scalePercent, 50, 100, "%d%%")) {
+        g.renderScale = (scalePercent / 5) * 5 / 100.0f;   // 5% steps, matching VulkanEngine::SetRenderScale
+        changed = true;
+    }
+    ImGui::SetItemTooltip("3D resolution as a percent of the window. Lower = much faster on weak GPUs; the UI stays sharp.");
+
+    changed |= ImGui::SliderFloat("Tree Detail Distance", &g.treeDetailDistance, 10.0f, 300.0f, "%.0f");
+    ImGui::SetItemTooltip("Trees closer than this use the full model; farther ones use simpler versions.");
+
+    bool unlimited = g.treeDrawDistance <= 0.0f;
+    if (ImGui::Checkbox("Unlimited Tree Distance", &unlimited)) {
+        g.treeDrawDistance = unlimited ? 0.0f : 600.0f;
+        changed = true;
+    }
+    if (!unlimited) {
+        changed |= ImGui::SliderFloat("Tree Draw Distance", &g.treeDrawDistance, 100.0f, 1500.0f, "%.0f");
+        ImGui::SetItemTooltip("Trees farther than this from the center of the view are hidden.");
+    }
+
+    const char *shadowModes[] = { "Off", "Low", "Medium", "High" };
+    changed |= ImGui::Combo("Tree Shadows", &g.treeShadows, shadowModes, IM_ARRAYSIZE(shadowModes));
+    ImGui::SetItemTooltip("Low/Medium draw shadows from simpler trees. Off is the biggest saving.");
+
+    changed |= ImGui::SliderFloat("Shadow Distance", &g.shadowDistance, 50.0f, 500.0f, "%.0f");
+    ImGui::SetItemTooltip("Size of the area around the player that gets shadows. Smaller = faster and sharper.");
+
+    if (changed) g.preset = GraphicsSettings::Custom;
+}
+
 void DebugUI::DrawSettingsTab(Camera3D* camera, GameSettings& settings, AudioEngine* audioEngine) {
+    if (ImGui::CollapsingHeader("Graphics", ImGuiTreeNodeFlags_DefaultOpen)) {
+        DrawGraphicsSettings(settings);
+    }
+
     if (ImGui::CollapsingHeader("Camera - Free Fly", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (ImGui::SliderFloat("Move Speed##freefly", &settings.freeFlyMoveSpeed, 0.5f, 20.0f)) {
             camera->SetMovementSpeed(settings.freeFlyMoveSpeed);
@@ -363,7 +405,8 @@ PauseMenuAction DebugUI::DrawPauseMenu(GameSettings &settings, bool &showOptions
 
     if (showOptions) {
         ImGui::Begin("Options", &showOptions);
-        // reuse your existing settings sliders here (volume, camera speed, etc. from DrawSettingsTab)
+        ImGui::SeparatorText("Graphics");
+        DrawGraphicsSettings(settings);
         ImGui::End();
     }
 

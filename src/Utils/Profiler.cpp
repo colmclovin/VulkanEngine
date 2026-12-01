@@ -66,6 +66,25 @@ void Profiler::BeginFrame() {
     auto now = std::chrono::steady_clock::now();
     if (m_FrameCount > 0) {
         m_FrameMs[m_Head] = std::chrono::duration<float, std::milli>(now - m_FrameStart).count();
+
+        // Slow-frame log: when the game bogs down the profiler window is unusable, so print the breakdown.
+        // CPU numbers are this frame's; GPU numbers are the latest that came back (a frame or two older).
+        constexpr float SLOW_FRAME_MS = 250.0f;
+        if (m_FrameMs[m_Head] > SLOW_FRAME_MS) {
+            std::printf("[Profiler] slow frame %d: %.1f ms\n  CPU:", m_FrameCount, m_FrameMs[m_Head]);
+            for (const std::string &name : m_CpuOrder) {
+                float ms = m_Cpu[name].frameSum;
+                if (ms >= 1.0f) std::printf(" [%s %.1f]", name.c_str(), ms);
+            }
+            std::printf("\n  GPU:");
+            for (const std::string &name : m_GpuOrder) {
+                float ms = m_Gpu[name].frameSum;
+                if (ms >= 1.0f) std::printf(" [%s %.1f]", name.c_str(), ms);
+            }
+            std::printf("\n");
+            std::fflush(stdout);
+        }
+
         CloseFrame(m_Cpu);
         float gpuTotal = 0.0f;
         for (auto &[name, s] : m_Gpu) gpuTotal += s.frameSum;

@@ -56,8 +56,10 @@ public:
 
 private:
     void UnloadChunk(ChunkCoord coord, TerrainRenderer *terrainRenderer, TreeRenderer *treeRenderer);
+    size_t CountGeneratedChunks() const;
 
     std::unordered_map<ChunkCoord, Chunk, ChunkCoordHash> m_LoadedChunks;
     std::vector<ChunkCoord> m_PendingGpuGeneration; // filled by Update/RequestChunkRegeneration, drained by RecordPendingGeneration
     size_t m_InitialLoadTarget = 0;
+    ChunkCoord m_LastCenterChunk{ 0, 0 };   // from the last Update(); pending chunks generate nearest-first
 };

@@ -28,6 +28,7 @@
 #include "../Utils/GpuNoiseMatch.h"
 #include "../Rendering/TerrainMaterials.h"
 #include <algorithm>
+#include "../Rendering/TreeLod.h"
 
 // The instanced forest tree. Its submeshes (bark, leaf cards...) each get their own draw; up to 4.
 static const char *TREE_MODEL_PATH = "Assets/Models/Tree_01.glb";
@@ -92,13 +93,15 @@ void RenderSystem::Init(uint32_t terrainVertsPerChunk, uint32_t terrainIndicesPe
         glm::vec2 trunk = trunkCount ? trunkSum / float(trunkCount) : glm::vec2(0.0f);
         for (Vertex &v : m_TreeMesh.Vertices) v.position -= glm::vec3(trunk.x, minY, trunk.y);
     }
+    // Cheaper versions of the tree for distant chunks; appended to the same vertex/index buffers
+    std::vector<TreeSubmeshLods> treeLods = BuildTreeLods(m_TreeMesh);
     m_TreeMesh.UploadToGPU(m_Engine);
 
     std::vector<TreeSubmeshRenderInfo> treeSubmeshInfo;
-    for (const auto& sub : m_TreeMesh.SubMeshes) {   // FIXED — was treeMesh
+    for (size_t i = 0; i < m_TreeMesh.SubMeshes.size(); i++) {
+        const SubMesh &sub = m_TreeMesh.SubMeshes[i];
         TreeSubmeshRenderInfo info{};
-        info.indexCount = sub.indexCount;
-        info.firstIndex = sub.indexOffset;
+        info.lods = treeLods[i];
         if (sub.materialIndex >= 0 && sub.materialIndex < static_cast<int>(m_TreeMesh.Materials.size())) {   // FIXED
             auto& mat = m_TreeMesh.Materials[sub.materialIndex];   // FIXED
             if (mat.texture) {
@@ -172,8 +175,11 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
     m_Engine->SetClearColor(settings.clearColor);
 
     glm::vec3 focusPoint = registry.valid(player) ? registry.get<TransformComponent>(player).Position : glm::vec3(0.0f);
-    float dynamicOrthoSize = glm::clamp(camera.GetIsoDistance() * 3.0f, 100.0f, 500.0f);
+    const GraphicsSettings &gfx = settings.graphics;
+    float shadowDistance = glm::clamp(gfx.shadowDistance, 50.0f, 500.0f);
+    float dynamicOrthoSize = glm::clamp(camera.GetIsoDistance() * 3.0f, std::min(100.0f, shadowDistance), shadowDistance);
     glm::mat4 lightSpaceMatrix = dayNightCycle.GetLightSpaceMatrix(focusPoint, dynamicOrthoSize, 1.0f, 1000.0f);
+    Frustum lightFrustum = Frustum::FromViewProj(lightSpaceMatrix);
 
     // NEW — compute the camera frustum here, early, before BeginFrame's lambda runs
     VkExtent2D extent = m_Engine->GetSwapChainExtent();
@@ -181,6 +187,22 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
     glm::mat4 view = camera.GetActiveViewMatrix();
     glm::mat4 proj = camera.GetProjectionMatrix(aspect);
     Frustum cameraFrustum = Frustum::FromViewProj(proj * view);
+
+    TreeCullParams treeCull;
+    treeCull.eye = camera.GetEyePosition();
+    treeCull.focus = camera.GetMode() == Camera3D::Mode::FreeFly ? treeCull.eye : camera.GetIsoTarget();
+    treeCull.lod1Distance = std::max(gfx.treeDetailDistance, 1.0f);
+    treeCull.lod2Distance = treeCull.lod1Distance * 2.5f;
+    treeCull.maxDrawDistance = gfx.treeDrawDistance;
+    treeCull.minLod = 0;
+    // Shadows are small and soft: they can use a coarser tree than the one drawn on screen
+    int treeShadowMinLod = -1;   // off
+    switch (gfx.treeShadows) {
+    case GraphicsSettings::ShadowsLow:    treeShadowMinLod = 2; break;
+    case GraphicsSettings::ShadowsMedium: treeShadowMinLod = 1; break;
+    case GraphicsSettings::ShadowsHigh:   treeShadowMinLod = 0; break;
+    default: break;
+    }
 
     std::vector<PointLight> activeLights;
     auto lightView = registry.view<TransformComponent, PointLightComponent>();
@@ -214,6 +236,14 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
         }
         prof.GpuMark(cmd, "Minimap / map");
         {
+            // Before the shadow pass: the tree shadow draws read the light-view cull results
+            PROFILE_CPU("Rec: culling");
+            m_TerrainRenderer->RecordCullingPass(cmd, cameraFrustum);   // compute pass, before vkCmdBeginRendering
+            prof.GpuMark(cmd, "Cull: terrain");
+            m_TreeRenderer->RecordCullingPass(cmd, cameraFrustum, lightFrustum, treeCull, treeShadowMinLod);
+            prof.GpuMark(cmd, "Cull: trees");
+        }
+        {
             PROFILE_CPU("Rec: shadow pass");
             m_ShadowMapRenderer->BeginShadowPass(*m_ShadowMap);
             m_ShadowMapRenderer->RenderStatic(registry, lightSpaceMatrix);
@@ -223,13 +253,6 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
             m_TreeRenderer->RecordShadowPass(cmd, lightSpaceMatrix);
             m_ShadowMapRenderer->EndShadowPass(*m_ShadowMap);
             prof.GpuMark(cmd, "Shadows: trees");
-        }
-        {
-            PROFILE_CPU("Rec: culling");
-            m_TerrainRenderer->RecordCullingPass(cmd, cameraFrustum);   // compute pass, before vkCmdBeginRendering
-            prof.GpuMark(cmd, "Cull: terrain");
-            m_TreeRenderer->RecordCullingPass(cmd, cameraFrustum);
-            prof.GpuMark(cmd, "Cull: trees");
         }
         });
 

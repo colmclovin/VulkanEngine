@@ -254,6 +254,12 @@
     <ClCompile Include="src\Rendering\TreeCuller.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\Rendering\TreeLod.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Utils\StallWatchdog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\Utils\Profiler.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -617,6 +623,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\Rendering\TreeCuller.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Rendering\TreeLod.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Utils\StallWatchdog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\World\TreeHealthMap.h">
