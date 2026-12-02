@@ -48,9 +48,10 @@ void FogTexture::Init(VulkanEngine *engine) {
         memset(m_Mapped[i], 0, bytes);
     }
 
-    engine->CreateBuffer(sizeof(glm::vec4), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, m_ParamsBuf, m_ParamsMem);
-    vkMapMemory(dev, m_ParamsMem, 0, sizeof(glm::vec4), 0, reinterpret_cast<void **>(&m_ParamsMapped));
+    // Written only from the command buffer (RecordUpload), never from the CPU directly: frames still in flight
+    // must keep the params that match the texture they were recorded with
+    engine->CreateBuffer(sizeof(glm::vec4), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, m_ParamsBuf, m_ParamsMem);
 
     // Startup only: upload the empty fog right away so the image is in SHADER_READ_ONLY before first use
     Update(FogOfWar{}, glm::vec3(0));
@@ -66,7 +67,6 @@ void FogTexture::Update(const FogOfWar &fog, glm::vec3 c) {
     m_Origin.y = std::floor((c.z - world * 0.5f) / FogOfWar::CELL) * FogOfWar::CELL;
     fog.FillWindow(m_Mapped[m_NextStaging], m_Origin.x, m_Origin.y, SIZE);
     m_UploadPending = true;
-    WriteParams();
 }
 
 void FogTexture::UpdateView(const FogOfWar &fog, glm::vec2 center, float worldSize) {
@@ -78,14 +78,37 @@ void FogTexture::UpdateView(const FogOfWar &fog, glm::vec2 center, float worldSi
     fog.FillWindowScaled(m_Scratch.data(), m_Origin.x, m_Origin.y, SIZE, m_WorldPerTexel);
     memcpy(m_Mapped[m_NextStaging], m_Scratch.data(), m_Scratch.size());
     m_UploadPending = true;
-    WriteParams();
 }
 
 void FogTexture::RecordUpload(VkCommandBuffer cmd) {
-    if (!m_UploadPending) return;
-    RecordCopy(cmd, m_NextStaging);
-    m_NextStaging = (m_NextStaging + 1) % STAGING_COUNT;
-    m_UploadPending = false;
+    if (m_UploadPending) {
+        RecordCopy(cmd, m_NextStaging);
+        m_NextStaging = (m_NextStaging + 1) % STAGING_COUNT;
+        m_UploadPending = false;
+    }
+    RecordParams(cmd);
+}
+
+// The params (origin, scale, time) go through the command buffer too, so they change on the GPU at exactly the
+// point the texture does. Written from the CPU they'd also hit the frame still in flight, which would then read
+// the new origin with the old texture: the fog and trees jumped for a frame every time the window moved.
+void FogTexture::RecordParams(VkCommandBuffer cmd) {
+    const VkPipelineStageFlags readers =
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkBufferMemoryBarrier b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+    b.buffer = m_ParamsBuf;
+    b.size = VK_WHOLE_SIZE;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.srcAccessMask = VK_ACCESS_UNIFORM_READ_BIT;   // earlier frames' reads finish first
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, readers | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr);
+
+    const glm::vec4 params(m_Origin.x, m_Origin.y, GetInvWorldSize(), m_Time);
+    vkCmdUpdateBuffer(cmd, m_ParamsBuf, 0, sizeof(params), &params);
+
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, readers, 0, 0, nullptr, 1, &b, 0, nullptr);
 }
 
 void FogTexture::RecordCopy(VkCommandBuffer cmd, int stagingIndex) {
@@ -116,14 +139,7 @@ void FogTexture::RecordCopy(VkCommandBuffer cmd, int stagingIndex) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, readers, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
-void FogTexture::WriteParams() {
-    *m_ParamsMapped = glm::vec4(m_Origin.x, m_Origin.y, GetInvWorldSize(), m_Time);
-}
-
-void FogTexture::SetTime(float t) {
-    m_Time = t;
-    WriteParams();
-}
+void FogTexture::SetTime(float t) { m_Time = t; }   // reaches the GPU with the next RecordUpload
 
 void FogTexture::Shutdown() {
     if (!m_Engine) return;

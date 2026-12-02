@@ -14,8 +14,8 @@ public:
     void Update(const FogOfWar &fog, glm::vec3 center); // one texel per fog cell, centered on center
     // Covers the square of side worldSize centered on center (used by the maps, which can show any range)
     void UpdateView(const FogOfWar &fog, glm::vec2 center, float worldSize);
-    // Records the pending upload (if any) into cmd. Call once per frame, outside a render pass, before anything
-    // samples the texture.
+    // Records the pending texture upload (if any) and the params (origin, scale, time) into cmd. Call once per
+    // frame, outside a render pass, before anything samples the texture or reads the params.
     void RecordUpload(VkCommandBuffer cmd);
 
     VkImageView GetView() const { return m_View; }
@@ -37,7 +37,7 @@ private:
     static constexpr int STAGING_COUNT = 3;
 
     void RecordCopy(VkCommandBuffer cmd, int stagingIndex);
-    void WriteParams();
+    void RecordParams(VkCommandBuffer cmd);
 
     VulkanEngine *m_Engine = nullptr;
     VkImage m_Image{};
@@ -53,7 +53,6 @@ private:
     glm::vec2 m_Origin{};
     VkBuffer m_ParamsBuf{};
     VkDeviceMemory m_ParamsMem{};
-    glm::vec4 *m_ParamsMapped = nullptr;
     float m_Time = 0;
     float m_WorldPerTexel = FogOfWar::CELL;
 };

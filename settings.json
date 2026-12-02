@@ -12,12 +12,12 @@
     "freeFlyMoveSpeed": 2.5,
     "freeFlySensitivity": 0.11400000005960464,
     "graphics": {
-        "preset": 4,
+        "preset": 3,
         "renderScale": 1.0,
-        "shadowDistance": 50.0,
-        "treeDetailDistance": 10.0,
-        "treeDrawDistance": 100.0,
-        "treeShadows": 0
+        "shadowDistance": 500.0,
+        "treeDetailDistance": 140.0,
+        "treeDrawDistance": 0.0,
+        "treeShadows": 3
     },
     "isoDistance": 20.347999572753906,
     "isoPanRunSpeed": 200.0,
