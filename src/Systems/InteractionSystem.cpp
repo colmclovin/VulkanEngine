@@ -1,5 +1,8 @@
 // InteractionSystem.cpp
 #include "InteractionSystem.h"
+#include "BeltNetwork.h"
+#include "../Game/BuildingPorts.h"
+#include "../Components/InventoryComponent.h"
 #include "../Audio/AudioEventSystem.h"
 #include "../Components/Components.h"
 #include "../Game/ChunkManager.h"
@@ -58,9 +61,12 @@ namespace {
 
     // Moves up to `amount` of `item` from the player's inventory into the slot-less fuel buffer of
     // a furnace, generator or miner (they all share fuelBuffer/loadedFuelType).
+    constexpr int MAX_HAND_FUEL = 50;   // fuel a machine holds when filled by hand
     template <typename FuelComp>
     bool LoadFuel(FuelComp &machine, InventoryComponent &inventory, ItemId item, int amount) {
         if (machine.fuelBuffer > 0 && machine.loadedFuelType != item) return false; // one fuel type at a time
+        amount = std::min(amount, MAX_HAND_FUEL - machine.fuelBuffer);
+        if (amount <= 0) return false;
         for (auto &slot : inventory.slots) {
             if (slot.item != item || slot.count <= 0) continue;
             int take = std::min(slot.count, amount);
@@ -240,7 +246,41 @@ bool InteractionSystem::TryCollectMinerOutput(entt::registry &registry, entt::en
     return true;
 }
 
-bool InteractionSystem::TryRotateMachine(entt::registry &registry, entt::entity target) {
+ItemId InteractionSystem::BuildingItemOf(entt::registry &registry, entt::entity e) {
+    if (!registry.valid(e)) return ItemId::None;
+    if (registry.any_of<MinerComponent>(e)) return ItemId::Miner;
+    if (registry.any_of<FurnaceComponent>(e)) return ItemId::Furnace;
+    if (registry.any_of<AssemblerComponent>(e)) return ItemId::Assembler;
+    if (registry.any_of<BeltComponent>(e)) return ItemId::Belt;
+    if (registry.any_of<InserterComponent>(e)) return ItemId::Inserter;
+    if (registry.any_of<PowerGeneratorComponent>(e)) return ItemId::CoalGenerator;
+    if (registry.any_of<PowerPoleComponent>(e)) return ItemId::PowerPole;
+    return ItemId::None;
+}
+
+int InteractionSystem::GiveToMachine(entt::registry &registry, entt::entity machine, entt::entity player, ItemId item, bool all) {
+    if (!registry.valid(machine) || item == ItemId::None) return 0;
+    auto &inventory = registry.get<InventoryComponent>(player);
+    auto have = [&]() {
+        int n = 0;
+        for (auto &s : inventory.slots)
+            if (s.item == item) n += s.count;
+        return n;
+    };
+    const int before = have();
+    if (before <= 0) return 0;
+    const int amount = all ? before : 1;
+    if (!TryFuelMachine(registry, machine, player, item, amount)) {
+        // Items can sit in several inventory stacks: keep going until the machine is full or we run out
+        for (int guard = 0; guard < 64; guard++) {
+            const int left = amount - (before - have());
+            if (left <= 0 || !TryInsertIntoMachine(registry, machine, player, item, left)) break;
+        }
+    }
+    return before - have();
+}
+
+bool InteractionSystem::TryRotateMachine(entt::registry &registry, entt::entity target, float gridSize) {
     if (!registry.valid(target)) return false;
 
     glm::vec3 *facing = nullptr;
@@ -248,8 +288,15 @@ bool InteractionSystem::TryRotateMachine(entt::registry &registry, entt::entity 
         facing = &belt->direction;
     else if (auto *inserter = registry.try_get<InserterComponent>(target))
         facing = &inserter->facing;
-    else
-        return false; // only belts/inserters have a meaningful facing
+    else {
+        // Square buildings turn in place (same cells); their belt ports turn with them
+        const ItemId type = BuildingItemOf(registry, target);
+        if (type == ItemId::None) return false;
+        auto &t = registry.get<TransformComponent>(target);
+        t.Rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0)) * t.Rotation;
+        BuildingPorts::Attach(registry, target, type, gridSize);
+        return true;
+    }
 
     // Rotate 90 degrees: (x,z) -> (-z,x), same step the placement ghost uses
     *facing = glm::vec3(-facing->z, 0.0f, facing->x);
@@ -259,7 +306,7 @@ bool InteractionSystem::TryRotateMachine(entt::registry &registry, entt::entity 
 }
 
 bool InteractionSystem::TryPickupMachine(entt::registry &registry, entt::entity target, entt::entity player,
-                                         PlacementGrid &placementGrid, float gridSize) {
+                                         PlacementGrid &placementGrid, BeltNetwork &belts, float gridSize) {
     if (!registry.valid(target)) return false;
 
     auto &inventory = registry.get<InventoryComponent>(player);
@@ -273,11 +320,8 @@ bool InteractionSystem::TryPickupMachine(entt::registry &registry, entt::entity 
         machineItem = ItemId::Furnace;
     } else if (registry.any_of<AssemblerComponent>(target)) {
         machineItem = ItemId::Assembler;
-    } else if (auto *belt = registry.try_get<BeltComponent>(target)) {
-        for (auto &item : belt->leftLane.queue)
-            if (item.item != ItemId::None) inventory.AddItem(item.item, 1);
-        for (auto &item : belt->rightLane.queue)
-            if (item.item != ItemId::None) inventory.AddItem(item.item, 1);
+    } else if (registry.all_of<BeltComponent>(target)) {
+        for (ItemId item : belts.TakeAllOnTile(target)) inventory.AddItem(item, 1);
         machineItem = ItemId::Belt;
     } else if (auto *inserter = registry.try_get<InserterComponent>(target)) {
         if (inserter->holdingItem && inserter->heldItem != ItemId::None) inventory.AddItem(inserter->heldItem, 1);

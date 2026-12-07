@@ -4,10 +4,12 @@
 #include <glm/glm.hpp>
 #include <iostream>
 #include <algorithm>   // for std::max_element/min_element
+#include <cmath>
 
 struct GridCoord {
 	int x, z;
 	bool operator==(const GridCoord &o) const { return x == o.x && z == o.z; }
+	bool operator!=(const GridCoord &o) const { return !(*this == o); }
 };
 
 struct GridCoordHash {
@@ -43,17 +45,28 @@ public:
 		tilesX = std::max(1, tilesX);
 		tilesZ = std::max(1, tilesZ);
 
-		GridCoord center = PlacementGrid::WorldToGrid(centerPos, gridSize);
-
-		int halfX = tilesX / 2;
-		int halfZ = tilesZ / 2;
-
-		for (int x = -halfX; x < tilesX - halfX; x++) {
-			for (int z = -halfZ; z < tilesZ - halfZ; z++) {
-				cells.push_back({ center.x + x, center.z + z });
+		// First cell on each axis: the one whose centre is half a cell in from the footprint's edge.
+		// Footprints with an even tile count are centred on a cell corner (see SnapFootprint); ones placed on a
+		// cell centre (older saves) still get the same cells as before.
+		const int firstX = (int)std::floor(centerPos.x / gridSize - tilesX * 0.5f + 0.5f + 1e-3f);
+		const int firstZ = (int)std::floor(centerPos.z / gridSize - tilesZ * 0.5f + 0.5f + 1e-3f);
+		for (int x = 0; x < tilesX; x++) {
+			for (int z = 0; z < tilesZ; z++) {
+				cells.push_back({ firstX + x, firstZ + z });
 			}
 		}
 		return cells;
+	}
+
+	// Where to put a building near pos so its footprint lines up with the cells it covers:
+	// odd tile counts sit on a cell centre, even ones on a cell corner.
+	static glm::vec3 SnapFootprint(glm::vec3 pos, glm::vec3 halfExtents, float gridSize) {
+		auto axis = [&](float v, float half) {
+			const int tiles = std::max(1, (int)std::round(half * 2.0f / gridSize));
+			const float g = v / gridSize;
+			return (tiles % 2 ? std::round(g) : std::floor(g) + 0.5f) * gridSize;
+		};
+		return { axis(pos.x, halfExtents.x), pos.y, axis(pos.z, halfExtents.z) };
 	}
 	bool IsAreaOccupied(const std::vector<GridCoord> &cells) const {
 		for (auto &c : cells) {

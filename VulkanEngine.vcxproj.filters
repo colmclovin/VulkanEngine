@@ -203,7 +203,7 @@
     <ClCompile Include="src\Rendering\Animator.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\Systems\BeltSystem.cpp">
+    <ClCompile Include="src\Systems\MachineIO.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\Systems\InserterSystem.cpp">
@@ -212,7 +212,7 @@
     <ClCompile Include="src\Systems\MinerSystem.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\Systems\PowerSystem.cpp">
+    <ClCompile Include="src\Systems\PowerNetwork.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\World\DayNightCycle.cpp">
@@ -239,7 +239,7 @@
     <ClCompile Include="src\Renderer\TerrainRenderer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\Systems\BeltRenderSystem.cpp">
+    <ClCompile Include="src\Systems\BeltNetwork.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\Game\ChunkGenerator.cpp">
@@ -544,7 +544,7 @@
     <ClInclude Include="src\Rendering\AnimationClip.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\Systems\PowerSystem.h">
+    <ClInclude Include="src\Systems\PowerNetwork.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\Systems\MinerSystem.h">
@@ -553,7 +553,7 @@
     <ClInclude Include="src\Systems\InserterSystem.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\Systems\BeltSystem.h">
+    <ClInclude Include="src\Systems\MachineIO.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\World\FogOfWarMap.h">
@@ -610,7 +610,7 @@
     <ClInclude Include="src\Rendering\GpuDrawCommand.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="src\Systems\BeltRenderSystem.h">
+    <ClInclude Include="src\Systems\BeltNetwork.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\Game\ChunkGenerator.h">
@@ -712,5 +712,13 @@
     <ClInclude Include="src\Game\NestManager.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\Game\BuildingPorts.cpp" />
+    <ClCompile Include="src\Rendering\BeltMeshes.cpp" />
+    <ClCompile Include="src\Rendering\WorldOverlay.cpp" />
+    <ClInclude Include="src\Game\BuildingPorts.h" />
+    <ClInclude Include="src\Rendering\BeltMeshes.h" />
+    <ClInclude Include="src\Rendering\WorldOverlay.h" />
   </ItemGroup>
 </Project>

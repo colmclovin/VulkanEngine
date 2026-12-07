@@ -105,7 +105,6 @@ void VulkanEngine::CreateWindow(const char* title) {
 
 
 bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRenderPass) {
-    ProcessPendingDestructions();   // ADD — free anything whose safe-to-destroy countdown has reached zero
     {
         PROFILE_CPU("Wait for GPU (fence)");   // high = GPU-bound: the CPU sits here waiting for the GPU
         VkResult waitResult = vkWaitForFences(m_Device, 1, &m_InFlightFences[m_CurrentFrame], VK_TRUE, UINT64_MAX);
@@ -114,6 +113,10 @@ bool VulkanEngine::BeginFrame(const std::function<void(VkCommandBuffer)>& preRen
         if (waitResult == VK_ERROR_DEVICE_LOST)
             throw std::runtime_error("GPU device lost (the GPU hung or was reset while waiting for a frame)");
     }
+    // Only after the wait: a buffer queued while recording frame N may be freed once frame N's fence has signalled,
+    // which is the wait MAX_FRAMES_IN_FLIGHT frames later. Counting down before the wait freed it one frame early,
+    // while the GPU could still be drawing from it.
+    ProcessPendingDestructions();
     if (m_PendingRenderScale != m_RenderScale) {
         // Render scale changed: rebuild the scene targets. Rare (settings change), so a full wait is fine.
         vkDeviceWaitIdle(m_Device);

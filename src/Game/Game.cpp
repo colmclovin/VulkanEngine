@@ -20,14 +20,12 @@
 #include "../Utils/StallWatchdog.h"
 #include "../Systems/InteractionSystem.h"
 #include "../Systems/PlacementSystem.h"
+#include "../Components/InventoryComponent.h"
 #include "../Systems/MinerSystem.h"
 #include "../Systems/FurnaceSystem.h"
 #include "../Systems/AssemblerSystem.h"
-#include "../Systems/BeltSystem.h"
-#include "../Systems/BeltRenderSystem.h"
 #include "../Systems/InserterSystem.h"
 #include "../Systems/MoveOrderSystem.h"
-#include "../Systems/PowerSystem.h"
 #include "../Systems/AnimationSystem.h"
 #include "../Systems/DamageSystem.h"
 #include "../Systems/CombatSystem.h"
@@ -43,6 +41,7 @@
 namespace {
     constexpr float INTERACT_RANGE = 25.0f;
     constexpr float MACHINE_PICK_RANGE = 100.0f;
+    constexpr float PICKUP_HOLD_TIME = 0.5f;   // seconds right mouse is held on a building to pick it up
     constexpr float UNIT_PICK_RANGE = 500.0f;
     constexpr float PICKUP_RADIUS = 8.0f;
     constexpr int UNIT_CAP = 200;
@@ -278,18 +277,8 @@ void Game::HandleIsoInput(float deltaTime) {
 
     HandleDebugInput(ray);
 
-    entt::entity machineTarget = InteractionSystem::FindMachineAlongRay(*m_Registry, ray.origin, ray.dir, MACHINE_PICK_RANGE);
-    bool hasMachine = m_Registry->valid(machineTarget);
-
-    // Building / machines
-    if (m_Input.Pressed(GLFW_KEY_G))
-        m_PlacementSystem->TryConfirmPlacement(*m_Registry, m_PlayerEntity, m_World.placementGrid, m_Settings.terrain);
-    if (m_Input.Pressed(GLFW_KEY_R)) m_PlacementSystem->RotateGhost();
-    if (m_Input.Pressed(GLFW_KEY_F)) HandleInteract(machineTarget, ray);
-    if (m_Input.Pressed(GLFW_KEY_T) && hasMachine) InteractionSystem::TryRotateMachine(*m_Registry, machineTarget);
-    if (m_Input.Pressed(GLFW_KEY_X) && hasMachine)
-        InteractionSystem::TryPickupMachine(*m_Registry, machineTarget, m_PlayerEntity, m_World.placementGrid, m_Settings.terrain.cellSize);
-    if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_LEFT) && !mouseOverUI) m_InspectedEntity = machineTarget;
+    HandleBuildingInput(ray, deltaTime, mouseOverUI, rtsMode);
+    if (m_Input.Pressed(GLFW_KEY_F)) HandleInteract(m_Cursor.hovered, ray);
 
     // Camera
     if (m_Input.Pressed(GLFW_KEY_Q)) m_Camera->SnapRotateIso(false);
@@ -309,7 +298,7 @@ void Game::HandleIsoInput(float deltaTime) {
 
     // Movement: RTS pans the camera, Isometric moves the player
     if (m_Camera->GetMode() == Camera3D::Mode::IsoRTS) {
-        HandleRTSInput(ray);
+        HandleRTSInput(ray, PlaceableDatabase::TryGet(m_SelectedItem) != nullptr);
         glm::vec3 panDir(0.0f);
         if (m_Input.Down(GLFW_KEY_W)) panDir.z -= 1.0f;
         if (m_Input.Down(GLFW_KEY_S)) panDir.z += 1.0f;
@@ -338,6 +327,100 @@ void Game::HandleIsoInput(float deltaTime) {
 
     HandleHotbarInput();
     m_Camera->UpdateIso(deltaTime);
+}
+
+glm::vec3 Game::CursorGround(const MouseRay &ray) {
+    // Same ray as last frame (mouse and camera still): same ground point
+    if (glm::length(ray.origin - m_LastGroundRayOrigin) > 1e-4f || glm::length(ray.dir - m_LastGroundRayDir) > 1e-6f) {
+        m_LastGround = TerrainRaycast::RaycastToTerrain(ray.origin, ray.dir, m_Settings.terrain);
+        m_LastGroundRayOrigin = ray.origin;
+        m_LastGroundRayDir = ray.dir;
+    }
+    return m_LastGround;
+}
+
+// Mouse controls for building:
+//   left click        place the selected item (hold and drag for belts); with nothing selected, inspect what's
+//                     under the mouse (a building, or the ground cell)
+//   right click       put the selected item into the building under the mouse (shift: the whole stack)
+//   right hold 0.5s   pick the building up
+//   R                 rotate the ghost, or the building under the mouse
+void Game::HandleBuildingInput(const MouseRay &ray, float deltaTime, bool mouseOverUI, bool rtsMode) {
+    const float cell = m_Settings.terrain.cellSize;
+    const bool placing = PlaceableDatabase::TryGet(m_SelectedItem) != nullptr;
+    auto ownBuilding = [&](entt::entity e) {
+        if (!m_Registry->valid(e) || m_Registry->all_of<GhostComponent>(e)) return false;
+        if (InteractionSystem::BuildingItemOf(*m_Registry, e) == ItemId::None) return false;
+        auto *team = m_Registry->try_get<TeamComponent>(e);
+        return !team || team->team == PLAYER_TEAM;
+    };
+
+    // What's under the mouse: a building the ray hits (tall models), else whatever stands on the ground cell
+    m_Cursor = {};
+    m_Cursor.tileInfoOpen = &m_TileInfoOpen;
+    m_Cursor.inspectedCell = m_InspectedCell;
+    if (!mouseOverUI) {
+        m_Cursor.valid = true;
+        m_Cursor.ground = CursorGround(ray);
+        m_Cursor.cell = PlacementGrid::WorldToGrid(m_Cursor.ground, cell);
+        entt::entity hovered = InteractionSystem::FindMachineAlongRay(*m_Registry, ray.origin, ray.dir, MACHINE_PICK_RANGE);
+        if (!ownBuilding(hovered)) hovered = m_World.placementGrid.GetEntityAt(m_Cursor.cell);
+        if (ownBuilding(hovered)) m_Cursor.hovered = hovered;
+    }
+
+    // ---- Left mouse
+    if (placing) {
+        if (m_PlacementSystem->IsBeltMode()) {
+            if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_LEFT) && !mouseOverUI) m_PlacementSystem->BeginBeltDrag();
+            if (m_Input.MouseReleased(GLFW_MOUSE_BUTTON_LEFT))
+                m_PlacementSystem->EndBeltDrag(*m_Registry, m_PlayerEntity, m_World.placementGrid);
+        } else if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_LEFT) && !mouseOverUI) {
+            m_PlacementSystem->TryConfirmPlacement(*m_Registry, m_PlayerEntity, m_World.placementGrid, m_Settings.terrain);
+        }
+    } else if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_LEFT) && !mouseOverUI) {
+        if (m_Registry->valid(m_Cursor.hovered)) {
+            m_InspectedEntity = m_Cursor.hovered;
+            m_TileInfoOpen = false;
+        } else {
+            m_InspectedEntity = entt::null;
+            m_InspectedCell = m_Cursor.cell;
+            m_TileInfoOpen = true;
+        }
+    }
+
+    // ---- Right mouse (in RTS mode with units selected it gives them orders instead)
+    const bool rightForUnits = rtsMode && !m_SelectedUnits.empty();
+    if (!rightForUnits && m_Input.MousePressed(GLFW_MOUSE_BUTTON_RIGHT) && !mouseOverUI && m_Registry->valid(m_Cursor.hovered)) {
+        m_RmbTarget = m_Cursor.hovered;
+        m_RmbHoldTime = 0.0f;
+    }
+    if (m_RmbTarget != entt::null) {
+        if (!m_Registry->valid(m_RmbTarget) || m_Cursor.hovered != m_RmbTarget) {
+            m_RmbTarget = entt::null;   // moved off it: cancel
+        } else if (m_Input.MouseDown(GLFW_MOUSE_BUTTON_RIGHT)) {
+            m_RmbHoldTime += deltaTime;
+            if (m_RmbHoldTime >= PICKUP_HOLD_TIME) {
+                if (m_InspectedEntity == m_RmbTarget) m_InspectedEntity = entt::null;
+                InteractionSystem::TryPickupMachine(*m_Registry, m_RmbTarget, m_PlayerEntity, m_World.placementGrid, m_World.belts, cell);
+                m_RmbTarget = entt::null;
+                m_Cursor.hovered = entt::null;
+            }
+        } else {
+            // A quick click: hand it the selected item
+            if (m_SelectedItem != ItemId::None) {
+                const bool all = m_Input.Down(GLFW_KEY_LEFT_SHIFT) || m_Input.Down(GLFW_KEY_RIGHT_SHIFT);
+                InteractionSystem::GiveToMachine(*m_Registry, m_RmbTarget, m_PlayerEntity, m_SelectedItem, all);
+            }
+            m_RmbTarget = entt::null;
+        }
+    }
+    m_Cursor.pickupProgress = m_RmbTarget != entt::null ? m_RmbHoldTime / PICKUP_HOLD_TIME : 0.0f;
+
+    // ---- Rotate
+    if (m_Input.Pressed(GLFW_KEY_R)) {
+        if (placing) m_PlacementSystem->RotateGhost();
+        else if (m_Registry->valid(m_Cursor.hovered)) InteractionSystem::TryRotateMachine(*m_Registry, m_Cursor.hovered, cell);
+    }
 }
 
 void Game::HandleInteract(entt::entity machineTarget, const MouseRay &ray) {
@@ -436,14 +519,14 @@ void Game::MovePlayer(glm::vec3 direction, float deltaTime) {
                                                               (float)m_Settings.terrain.seed);
 }
 
-void Game::HandleRTSInput(const MouseRay &ray) {
+void Game::HandleRTSInput(const MouseRay &ray, bool placing) {
     ImGuiIO &io = ImGui::GetIO();
     const glm::vec2 mouseUI(io.MousePos.x, io.MousePos.y);
     const bool leftDown = m_Input.MouseDown(GLFW_MOUSE_BUTTON_LEFT);
 
     // ---- Left mouse: press starts a drag, release finalizes ----
     // Don't let clicks on UI windows start a selection
-    if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_LEFT) && !io.WantCaptureMouse) {
+    if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_LEFT) && !io.WantCaptureMouse && !placing) {   // left click places while holding an item
         m_IsBoxSelecting = true;
         m_BoxSelectStart = ray.cursor;
         m_BoxSelectStartUI = mouseUI;
@@ -486,7 +569,7 @@ void Game::HandleRTSInput(const MouseRay &ray) {
     }
 
     // ---- Right mouse: attack the enemy under the cursor, or move to the ground point ----
-    if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_RIGHT) && !io.WantCaptureMouse) {
+    if (m_Input.MousePressed(GLFW_MOUSE_BUTTON_RIGHT) && !io.WantCaptureMouse && !m_SelectedUnits.empty()) {
         entt::entity enemy = InteractionSystem::FindEnemyAlongRay(*m_Registry, ray.origin, ray.dir, UNIT_PICK_RANGE, PLAYER_TEAM);
         if (m_Registry->valid(enemy)) {
             for (auto unit : m_SelectedUnits) {
@@ -552,6 +635,31 @@ void Game::Update(float deltaTime) {
     const bool hasPlayer = m_Registry->valid(m_PlayerEntity);
     const bool rtsMode = m_Camera->GetMode() == Camera3D::Mode::IsoRTS;
 
+    // Testing cheat: one full stack of every item, topped up each frame so nothing ever runs out
+    if (hasPlayer && m_Settings.infiniteItems) {
+        if (auto *inv = m_Registry->try_get<InventoryComponent>(m_PlayerEntity)) {
+            constexpr int ITEM_COUNT = static_cast<int>(ItemId::Catalyst) + 1;
+            for (int i = 1; i < ITEM_COUNT; i++) {
+                ItemId id = static_cast<ItemId>(i);
+                const int full = ItemDatabase::Get(id).maxStackSize;
+                ItemStack *stack = nullptr;
+                for (auto &slot : inv->slots)
+                    if (slot.item == id) { stack = &slot; break; }
+                if (!stack) {
+                    for (auto &slot : inv->slots)
+                        if (slot.item == ItemId::None) { stack = &slot; break; }
+                    if (!stack) {   // grow the inventory so every item fits
+                        inv->slots.push_back({});
+                        inv->capacity = (int)inv->slots.size();
+                        stack = &inv->slots.back();
+                    }
+                    stack->item = id;
+                }
+                stack->count = std::max(stack->count, full);
+            }
+        }
+    }
+
     if (hasPlayer) {
         auto &transform = m_Registry->get<TransformComponent>(m_PlayerEntity);
         if (m_Camera->GetMode() == Camera3D::Mode::Isometric) m_Camera->SetIsoTarget(transform.Position);
@@ -582,10 +690,15 @@ void Game::Update(float deltaTime) {
     AssemblerSystem::Update(*m_Registry, deltaTime, spawns, UNIT_CAP - unitCount);
     for (auto &s : spawns) SpawnUnit(s.unit, s.position, s.team);
 
-    BeltSystem::Update(*m_Registry, m_World.placementGrid, m_Settings.terrain.cellSize, deltaTime);
-    BeltRenderSystem::SyncItemEntities(*m_Registry, m_VulkanEngine.get(), m_RenderSystem->GetMeshRenderer(), m_Settings.terrain.cellSize);
-    InserterSystem::Update(*m_Registry, m_World.placementGrid, m_Settings.terrain.cellSize, deltaTime);
-    PowerSystem::Update(*m_Registry, deltaTime);
+    {
+        PROFILE_CPU("Upd: belts");
+        m_World.belts.Update(*m_Registry, m_World.placementGrid, deltaTime);
+    }
+    InserterSystem::Update(*m_Registry, m_World.placementGrid, m_World.belts, m_Settings.terrain.cellSize, deltaTime);
+    {
+        PROFILE_CPU("Upd: power");
+        m_World.power.Update(*m_Registry, deltaTime);
+    }
 
     // Units / combat
     {
@@ -636,6 +749,13 @@ FrameContext Game::MakeFrameContext() {
 }
 
 void Game::Render() {
+    {
+        std::vector<RenderSystem::DebugArrow> arrows;
+        for (const auto &m : m_PlacementSystem->GetPortMarkers())
+            arrows.push_back({ m.from, m.to, m.output ? glm::vec3(0.2f, 1.0f, 0.3f) : glm::vec3(0.3f, 0.6f, 1.0f) });
+        m_RenderSystem->SetFrameArrows(std::move(arrows));
+        m_RenderSystem->SetCursorState(m_Cursor);
+    }
     m_RenderSystem->RenderFrame(MakeFrameContext(), false);
 }
 
@@ -681,6 +801,9 @@ void Game::ResetWorldState() {
 
     m_PlayerEntity = entt::null;
     m_InspectedEntity = entt::null;
+    m_TileInfoOpen = false;
+    m_RmbTarget = entt::null;
+    m_Cursor = {};
     m_SelectedUnits.clear();
     m_IsBoxSelecting = false;
     m_HadCatalyst = false;

@@ -29,6 +29,7 @@
 #include "../Rendering/TerrainMaterials.h"
 #include <algorithm>
 #include "../Rendering/TreeLod.h"
+#include <glm/gtc/matrix_transform.hpp>
 
 // The instanced forest tree. Its submeshes (bark, leaf cards...) each get their own draw; up to 4.
 static const char *TREE_MODEL_PATH = "Assets/Models/Tree_01.glb";
@@ -266,6 +267,9 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
     prof.GpuMark(frameCmd, "Begin main pass (clear)");
 
     m_ImGuiVulkanUtil->NewFrame();
+    m_DebugUI->SetBeltNetwork(&ctx.world.belts);
+    m_DebugUI->SetPowerNetwork(&ctx.world.power);
+    m_DebugUI->DrawTileInfo(registry, ctx.world, settings, m_Cursor);
     m_DebugUI->Draw(registry, this, &camera, settings, &ctx.audio, ctx.player, ctx.inspected, ctx.selectedItem, ctx.world.techState);
     if (m_SelActive) {
         ImVec2 a(m_SelA.x, m_SelA.y), b(m_SelB.x, m_SelB.y);
@@ -290,6 +294,7 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
     prof.GpuMark(frameCmd, "Trees");
     {
         PROFILE_CPU("Rec: meshes");
+        SubmitBeltItems(ctx, cameraFrustum);
         m_MeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
         prof.GpuMark(frameCmd, "Meshes");
         m_SkinnedMeshRenderer->Render(registry, camera, settings.wireframeMode, dayNightCycle, lightSpaceMatrix, activeLights);
@@ -320,6 +325,33 @@ PauseMenuAction RenderSystem::RenderFrame(const FrameContext &ctx, bool isPaused
                                    [](const Tracer &t) { return t.ttl <= 0.0f; }),
                     m_Tracers.end());
 
+
+    {
+        PROFILE_CPU("Rec: world overlay");
+        WorldOverlay::Draw(*m_DebugLineRenderer, registry, ctx.world.power, m_Cursor, ctx.inspected, ctx.selectedItem,
+                           (float)settings.terrain.seed, cameraFrustum);
+    }
+    for (const auto &a : m_FrameArrows) {
+        glm::vec3 d = a.to - a.from;
+        d.y = 0.0f;
+        float len = glm::length(d);
+        if (len < 1e-4f) continue;
+        d /= len;
+        const glm::vec3 side(-d.z, 0.0f, d.x), up(0.0f, 1.0f, 0.0f);
+        const float head = std::min(0.55f, len * 0.6f);
+        // Lines are one pixel wide: draw a bundle of offset copies so the arrow reads as thick
+        for (float o : { -0.06f, -0.03f, 0.0f, 0.03f, 0.06f }) {
+            const glm::vec3 off = side * o, offUp = up * o;
+            m_DebugLineRenderer->AddLine(a.from + off, a.to + off, a.color);
+            m_DebugLineRenderer->AddLine(a.from + offUp, a.to + offUp, a.color);
+            // Filled-looking head: lines from the tip to points across its base
+            const glm::vec3 base = a.to - d * head;
+            const float t = (o + 0.06f) / 0.12f;   // 0..1
+            m_DebugLineRenderer->AddLine(a.to + offUp, glm::mix(base - side * head * 0.7f, base + side * head * 0.7f, t) + offUp, a.color);
+        }
+        m_DebugLineRenderer->AddLine(a.to - d * head - side * head * 0.7f, a.to - d * head + side * head * 0.7f, a.color);
+    }
+    m_FrameArrows.clear();
 
     auto selView = registry.view<TransformComponent, SelectableComponent>();
     for (auto e : selView) {
@@ -429,4 +461,32 @@ DebugUI* RenderSystem::GetDebugUI() const {
 }
 ImGuiVulkanUtil *RenderSystem::GetImGuiUtil() const {
     return m_ImGuiVulkanUtil.get();
+}
+// Items riding belts: no entities, just one instanced draw per item kind
+void RenderSystem::SubmitBeltItems(const FrameContext &ctx, const Frustum &frustum) {
+    PROFILE_CPU("Rec: belt items");
+    static std::vector<BeltNetwork::ItemInstance> items;
+    items.clear();
+    ctx.world.belts.CollectVisibleItems(frustum, items);
+    if (items.empty()) return;
+
+    std::unordered_map<Mesh *, std::vector<MeshRenderer::InstanceData>> groups;
+    std::unordered_map<ItemId, Mesh *> meshFor;
+    constexpr float ITEM_SCALE = 0.3f;
+    for (const auto &it : items) {
+        auto found = meshFor.find(it.item);
+        if (found == meshFor.end()) {
+            auto mesh = ItemDatabase::GetWorldMesh(it.item, m_Engine, m_MeshRenderer.get());
+            found = meshFor.emplace(it.item, mesh.get()).first;   // GetWorldMesh caches, so the mesh outlives this frame
+        }
+        if (!found->second) continue;
+        MeshRenderer::InstanceData d;
+        d.model = glm::translate(glm::mat4(1.0f), it.position) * glm::scale(glm::mat4(1.0f), glm::vec3(ITEM_SCALE));
+        d.tintColor = glm::vec4(1.0f);
+        groups[found->second].push_back(d);
+    }
+    std::vector<std::pair<Mesh *, std::vector<MeshRenderer::InstanceData>>> list;
+    list.reserve(groups.size());
+    for (auto &[mesh, inst] : groups) list.emplace_back(mesh, std::move(inst));
+    m_MeshRenderer->SetExtraInstances(std::move(list));
 }

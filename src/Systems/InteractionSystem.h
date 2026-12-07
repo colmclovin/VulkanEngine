@@ -1,5 +1,6 @@
 // InteractionSystem.h
 #pragma once
+class BeltNetwork;
 #include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include "../Game/ItemDatabase.h"
@@ -38,7 +39,13 @@ public:
     static bool TryInsertIntoMachine(entt::registry &registry, entt::entity machine, entt::entity player, ItemId item, int amount);
     static bool TryCollectFromMachine(entt::registry &registry, entt::entity machine, entt::entity player);
     static bool TryCollectMinerOutput(entt::registry &registry, entt::entity minerEntity, entt::entity player);
-    static bool TryRotateMachine(entt::registry &registry, entt::entity target);
+    // Turn a placed building 90 degrees (belts and inserters change direction; buildings turn their ports)
+    static bool TryRotateMachine(entt::registry &registry, entt::entity target, float gridSize);
+    // Put the player's `item` into a machine: one, or with `all` as many as the machine takes. Fuel goes to the
+    // fuel slot. Returns how many went in.
+    static int GiveToMachine(entt::registry &registry, entt::entity machine, entt::entity player, ItemId item, bool all);
+    // What item a placed building is (for picking it back up / its ports); None if it isn't one
+    static ItemId BuildingItemOf(entt::registry &registry, entt::entity e);
     static bool TryPickupMachine(entt::registry &registry, entt::entity target, entt::entity player,
-                                 PlacementGrid &placementGrid, float gridSize);
+                                 PlacementGrid &placementGrid, BeltNetwork &belts, float gridSize);
 };

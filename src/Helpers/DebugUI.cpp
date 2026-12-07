@@ -1,5 +1,11 @@
 // DebugUI.cpp
 #include "DebugUI.h"
+#include "../Systems/BeltNetwork.h"
+#include "../Systems/PowerNetwork.h"
+#include "../Game/WorldState.h"
+#include "../Game/OreDepositMap.h"
+#include "../Rendering/WorldOverlay.h"
+#include "../Utils/GpuNoiseMatch.h"
 #include <imgui.h>
 #include "../Components/Components.h"
 #include "../Game/Camera3D.h"
@@ -218,6 +224,8 @@ void DebugUI::DrawSettingsTab(Camera3D* camera, GameSettings& settings, AudioEng
         settings = GameSettings::LoadFromFile("settings.json");
     }
 
+    ImGui::Checkbox("Infinite Items (testing)", &settings.infiniteItems);
+
     if (ImGui::CollapsingHeader("Rendering")) {
         ImGui::Checkbox("Show Bounds Boxes", &settings.showBoundsDebug);
         ImGui::Checkbox("Show Placement Grid", &settings.showGridDebug);
@@ -225,10 +233,91 @@ void DebugUI::DrawSettingsTab(Camera3D* camera, GameSettings& settings, AudioEng
         ImGui::ColorEdit4("Clear Color", &settings.clearColor.x);
     }
 }
+void DebugUI::DrawPowerStatus(entt::entity target) {
+    if (!m_Power) return;
+    const int net = m_Power->GetNetworkOf(target);
+    if (net < 0) {
+        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "Power: not connected (no pole in range)");
+        return;
+    }
+    const auto info = m_Power->GetNetworkInfo(net);
+    if (info.powered)
+        ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Power: network #%d, powered", net);
+    else
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Power: network #%d, %s", net,
+                           info.generators == 0 ? "no generator" : (info.demand ? "generators out of fuel" : "idle (nothing needs power)"));
+    ImGui::Text("  %d poles, %d machines, %d/%d generators running", info.poles, info.consumers, info.burningGenerators, info.generators);
+}
+
+void DebugUI::DrawTileInfo(entt::registry &registry, WorldState &world, const GameSettings &settings, const CursorState &cursor) {
+    if (!cursor.tileInfoOpen || !*cursor.tileInfoOpen) return;
+    const GridCoord c = cursor.inspectedCell;
+    const float cs = settings.terrain.cellSize;
+    const float x = c.x * cs, z = c.z * cs, seed = (float)settings.terrain.seed;
+
+    ImGui::SetNextWindowSize(ImVec2(300, 0), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tile", cursor.tileInfoOpen)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::Text("Cell (%d, %d)", c.x, c.z);
+    const float h = GpuNoiseMatch::SampleSurfaceHeight(x, z, seed);
+    ImGui::Text("Height: %.2f", h);
+    static const char *biomes[] = { "Plains", "Desert", "Tundra", "Hills", "Mountains", "Lake" };
+    const int biome = GpuNoiseMatch::DetermineBiome(x, z, seed);
+    ImGui::Text("Biome: %s", (biome >= 0 && biome < 6) ? biomes[biome] : "?");
+    if (GpuNoiseMatch::IsWading(x, z, h, seed)) ImGui::Text("Water: shallow (slows you down)");
+
+    ImGui::Separator();
+    if (auto deposit = OreDepositMap::GetDepositAt(x, z, settings.terrain.seed)) {
+        const float left = world.depletionMap.GetRemainingFraction(c.x, c.z);
+        ImGui::Text("Ore: %s", ItemDatabase::Get(deposit->item).name.c_str());
+        ImGui::Text("Remaining: %.0f%% of %.0f", left * 100.0f, deposit->amount);
+    } else {
+        ImGui::Text("Ore: none");
+    }
+
+    ImGui::Separator();
+    const entt::entity occupant = world.placementGrid.GetEntityAt(c);
+    if (registry.valid(occupant)) {
+        const char *name = "something";
+        if (registry.any_of<MinerComponent>(occupant)) name = "Miner";
+        else if (registry.any_of<FurnaceComponent>(occupant)) name = "Furnace";
+        else if (registry.any_of<AssemblerComponent>(occupant)) name = "Assembler";
+        else if (registry.any_of<BeltComponent>(occupant)) name = "Belt";
+        else if (registry.any_of<InserterComponent>(occupant)) name = "Inserter";
+        else if (registry.any_of<PowerGeneratorComponent>(occupant)) name = "Generator";
+        else if (registry.any_of<PowerPoleComponent>(occupant)) name = "Power pole";
+        ImGui::Text("Occupied by: %s", name);
+    } else {
+        ImGui::Text("Free to build");
+    }
+    if (m_Power) {
+        const entt::entity pole = m_Power->PoleCovering(glm::vec3(x, h, z));
+        if (registry.valid(pole)) {
+            const int net = m_Power->GetNetworkOf(pole);
+            ImGui::Text("Power: covered by network #%d (%s)", net, m_Power->GetNetworkInfo(net).powered ? "powered" : "unpowered");
+        } else {
+            ImGui::Text("Power: no coverage");
+        }
+    }
+    ImGui::End();
+}
+
 void DebugUI::DrawMachineInspector(entt::registry &registry, entt::entity target) {
     if (!registry.valid(target)) return;
 
     ImGui::Begin("Machine Inspector");
+    if (registry.any_of<PowerConsumerComponent, PowerGeneratorComponent>(target)) {
+        DrawPowerStatus(target);
+        ImGui::Separator();
+    }
+    if (registry.any_of<PowerPoleComponent>(target)) {
+        ImGui::Text("Type: Power Pole");
+        ImGui::Text("Wire reach: %.0f, supply area: %.0f x %.0f", PowerNetwork::WIRE_REACH, PowerNetwork::SUPPLY_HALF * 2.0f,
+                    PowerNetwork::SUPPLY_HALF * 2.0f);
+        DrawPowerStatus(target);
+    }
 
     if (registry.any_of<MinerComponent>(target)) {
         auto &miner = registry.get<MinerComponent>(target);
@@ -302,19 +391,13 @@ void DebugUI::DrawMachineInspector(entt::registry &registry, entt::entity target
     if (registry.any_of<BeltComponent>(target)) {
         auto &belt = registry.get<BeltComponent>(target);
         ImGui::Text("Type: Belt");
-
-        ImGui::Text("Left lane: %d/%d", (int)belt.leftLane.queue.size(), belt.leftLane.capacity);
-        for (auto &item : belt.leftLane.queue) {
-            if (item.item != ItemId::None) {
-                ImGui::Text("  %s (%.0f%%)", ItemDatabase::Get(item.item).name.c_str(), item.progress * 100.0f);
-            }
-        }
-
-        ImGui::Text("Right lane: %d/%d", (int)belt.rightLane.queue.size(), belt.rightLane.capacity);
-        for (auto &item : belt.rightLane.queue) {
-            if (item.item != ItemId::None) {
-                ImGui::Text("  %s (%.0f%%)", ItemDatabase::Get(item.item).name.c_str(), item.progress * 100.0f);
-            }
+        ImGui::Text("Direction: (%.0f, %.0f)", belt.direction.x, belt.direction.z);
+        BeltNetwork::TileInfo info;
+        if (m_Belts && m_Belts->GetTileInfo(target, info)) {
+            ImGui::Text("Items on this tile: %d", info.itemsOnTile);
+            ImGui::Text("Line #%d: %d tiles, %d items%s", info.lineIndex, info.lineLength, info.itemsOnLine,
+                        info.compressed ? " (backed up)" : "");
+            ImGui::Text("Line ends at: %s", info.sink);
         }
     }
     if (registry.any_of<InserterComponent>(target)) {

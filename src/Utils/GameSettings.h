@@ -51,6 +51,7 @@ struct GameSettings {
 	float sfxVolume = 0.5f;
 	bool showBoundsDebug = false;
 	bool showGridDebug = false;
+	bool infiniteItems = false;   // testing: player inventory holds a full stack of every item, refilled every frame
 	GraphicsSettings graphics;
 
 	void SaveToFile(const std::string& path) const;

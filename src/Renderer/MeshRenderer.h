@@ -29,6 +29,8 @@ public:
         glm::mat4 model;
         glm::vec4 tintColor;
     };
+    // Extra instanced draws for things that aren't entities (e.g. items on belts). Set before Render; drawn once.
+    void SetExtraInstances(std::vector<std::pair<Mesh *, std::vector<InstanceData>>> groups) { m_ExtraInstances = std::move(groups); }
 
 private:
     void DrawSingleEntity(entt::registry &registry, entt::entity entity, VkCommandBuffer commandBuffer,
@@ -66,14 +68,17 @@ private:
     void EnsureInstanceBufferCapacity(size_t instanceCount);
     void DrawInstancedGroup(entt::registry &registry, Mesh *mesh, const std::vector<entt::entity> &entities,
                             VkCommandBuffer commandBuffer);
+    void DrawInstances(Mesh *mesh, const std::vector<InstanceData> &instances, VkCommandBuffer commandBuffer);
+    std::vector<std::pair<Mesh *, std::vector<InstanceData>>> m_ExtraInstances;
 
     VkPipeline m_InstancedPipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_InstancedPipelineLayout = VK_NULL_HANDLE;
 
-    VkBuffer m_InstanceBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory m_InstanceBufferMemory = VK_NULL_HANDLE;
-    void *m_InstanceBufferMapped = nullptr;
-    size_t m_InstanceBufferCapacity = 0; // in number of InstanceData elements
+    // One instance buffer per frame in flight: the CPU fills this frame's while the GPU may still read last frame's
+    VkBuffer m_InstanceBuffer[MAX_FRAMES_IN_FLIGHT]{};
+    VkDeviceMemory m_InstanceBufferMemory[MAX_FRAMES_IN_FLIGHT]{};
+    void *m_InstanceBufferMapped[MAX_FRAMES_IN_FLIGHT]{};
+    size_t m_InstanceBufferCapacity[MAX_FRAMES_IN_FLIGHT]{}; // in number of InstanceData elements
 
     static constexpr size_t INSTANCING_THRESHOLD = 4;
     size_t m_InstanceBufferWriteOffset = 0; // reset to 0 at the start of each Render() call

@@ -1,108 +1,46 @@
 // InserterSystem.cpp
 #include "InserterSystem.h"
+#include "BeltNetwork.h"
+#include "MachineIO.h"
 #include "../Components/BeltComponent.h"
 #include "../Components/Components.h"
 #include "../Components/InserterComponent.h"
-#include "../Components/MachineInventoryComponent.h"
 #include "../World/PlacementGrid.h"
 
-void InserterSystem::Update(entt::registry &registry, PlacementGrid &grid, float gridSize, float deltaTime) {
+void InserterSystem::Update(entt::registry &registry, PlacementGrid &grid, BeltNetwork &belts, float gridSize, float deltaTime) {
 	auto view = registry.view<TransformComponent, InserterComponent, BoundsComponent>();
 	for (auto entity : view) {
 		auto &transform = view.get<TransformComponent>(entity);
 		auto &inserter = view.get<InserterComponent>(entity);
 		auto &bounds = view.get<BoundsComponent>(entity);
 
-		glm::vec3 behindDir = -inserter.facing;
-		glm::vec3 aheadDir = inserter.facing;
-
 		bool hasPower = false;
-		if (registry.any_of<PowerConsumerComponent>(entity)) {
-			hasPower = registry.get<PowerConsumerComponent>(entity).isPowered;
+		if (auto *consumer = registry.try_get<PowerConsumerComponent>(entity)) {
+			hasPower = consumer->isPowered;
+			consumer->wantsPower = inserter.holdingItem; // wants power whenever mid-swing
 		}
 		inserter.runningOnPower = hasPower;
-
-		if (registry.any_of<PowerConsumerComponent>(entity)) {
-			auto &consumer = registry.get<PowerConsumerComponent>(entity);
-			consumer.wantsPower = inserter.holdingItem; // simplify: wants power whenever mid-swing; could expand to "would pick something up" too
-		}
-
-
-
 		if (!hasPower) continue;
 
 		if (!inserter.holdingItem) {
-			entt::entity sourceEntity = FindNeighborInDirection(registry, grid, transform.Position, bounds.halfExtents, behindDir, gridSize);
-			if (!registry.valid(sourceEntity)) continue;
+			entt::entity source = FindNeighborInDirection(registry, grid, transform.Position, bounds.halfExtents, -inserter.facing, gridSize);
+			if (!registry.valid(source)) continue;
 
-			if (registry.any_of<MinerComponent>(sourceEntity)) {
-				auto &miner = registry.get<MinerComponent>(sourceEntity);
-				if (miner.outputItem != ItemId::None && miner.outputBuffer > 0) {
-					miner.outputBuffer--;
-					inserter.heldItem = miner.outputItem;
-					inserter.holdingItem = true;
-					inserter.timer = inserter.swingTime;
-				}
-			} 
-			else if (registry.any_of<MachineInventoryComponent>(sourceEntity)) {
-				auto &sourceInv = registry.get<MachineInventoryComponent>(sourceEntity);
-				for (auto &slot : sourceInv.outputs) {
-					if (slot.item != ItemId::None && slot.count > 0) {
-						ItemId pickedUpItem = slot.item; // capture BEFORE mutating the slot
-						slot.count--;
-						if (slot.count == 0) slot.item = ItemId::None;
-
-						inserter.heldItem = pickedUpItem; // use the captured value, not the (possibly cleared) slot
-						inserter.holdingItem = true;
-						inserter.timer = inserter.swingTime;
-						break;
-					}
-				}
-			} else if (registry.any_of<BeltComponent>(sourceEntity)) {
-				auto &sourceBelt = registry.get<BeltComponent>(sourceEntity);
-
-				BeltLane *lane = nullptr;
-				if (!sourceBelt.leftLane.queue.empty() && sourceBelt.leftLane.queue.front().progress >= 1.0f) {
-					lane = &sourceBelt.leftLane;
-				} else if (!sourceBelt.rightLane.queue.empty() && sourceBelt.rightLane.queue.front().progress >= 1.0f) {
-					lane = &sourceBelt.rightLane;
-				}
-
-				if (lane) {
-					inserter.heldItem = lane->queue.front().item;
-					inserter.holdingItem = true;
-					inserter.timer = inserter.swingTime;
-					lane->queue.erase(lane->queue.begin());
-				}
-			}
+			ItemId picked = registry.all_of<BeltComponent>(source) ? belts.TryTakeFromTile(registry, source)
+			                                                        : MachineIO::TakeOutput(registry, source);
+			if (picked == ItemId::None) continue;
+			inserter.heldItem = picked;
+			inserter.holdingItem = true;
+			inserter.timer = inserter.swingTime;
 		} else {
 			inserter.timer -= deltaTime;
 			if (inserter.timer > 0.0f) continue;
 
-			entt::entity targetEntity = FindNeighborInDirection(registry, grid, transform.Position, bounds.halfExtents, aheadDir, gridSize);
-			if (!registry.valid(targetEntity)) continue;
+			entt::entity target = FindNeighborInDirection(registry, grid, transform.Position, bounds.halfExtents, inserter.facing, gridSize);
+			if (!registry.valid(target)) continue;
 
-			bool delivered = false;
-			if (registry.any_of<MachineInventoryComponent>(targetEntity)) {
-				auto &targetInv = registry.get<MachineInventoryComponent>(targetEntity);
-				int leftover = MachineInventoryComponent::AddToSlots(targetInv.inputs, inserter.heldItem, 1);
-				delivered = (leftover == 0);
-			} else if (registry.any_of<BeltComponent>(targetEntity)) {
-				auto &targetBelt = registry.get<BeltComponent>(targetEntity);
-
-				BeltLane *lane = nullptr;
-				if ((int)targetBelt.leftLane.queue.size() < targetBelt.leftLane.capacity) {
-					lane = &targetBelt.leftLane;
-				} else if ((int)targetBelt.rightLane.queue.size() < targetBelt.rightLane.capacity) {
-					lane = &targetBelt.rightLane;
-				}
-
-				if (lane) {
-					lane->queue.push_back({ inserter.heldItem, 0.0f });
-					delivered = true;
-				}
-			}
-
+			bool delivered = registry.all_of<BeltComponent>(target) ? belts.TryInsertAtTile(registry, target, inserter.heldItem)
+			                                                         : MachineIO::TryAccept(registry, target, inserter.heldItem);
 			if (delivered) {
 				inserter.holdingItem = false;
 				inserter.heldItem = ItemId::None;

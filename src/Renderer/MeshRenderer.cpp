@@ -151,6 +151,7 @@ void MeshRenderer::Render(entt::registry &registry, const Camera3D &camera, bool
                             1, 1, &m_LightingDescriptorSets[frameIndex], 0, nullptr);
 
     std::unordered_map<Mesh*, std::vector<entt::entity>> meshGroups;
+    std::vector<entt::entity> ghosts;
     auto view3D = registry.view<TransformComponent, MeshComponent>();
     for (auto entity : view3D) {
         auto& transform = view3D.get<TransformComponent>(entity);
@@ -171,13 +172,15 @@ void MeshRenderer::Render(entt::registry &registry, const Camera3D &camera, bool
         if (!frustum.ContainsSphere(cullCenter, cullRadius)) continue;
 
         meshComp.mesh->UploadToGPU(m_Engine);
-        meshGroups[meshComp.mesh.get()].push_back(entity);
+        if (registry.all_of<GhostComponent>(entity)) ghosts.push_back(entity);   // see-through: drawn one by one
+        else meshGroups[meshComp.mesh.get()].push_back(entity);
     }
 
- size_t totalInstancedCount = 0;
+    size_t totalInstancedCount = 0;
     for (auto &[meshPtr, entities] : meshGroups) {
         if (entities.size() >= INSTANCING_THRESHOLD) totalInstancedCount += entities.size();
     }
+    for (auto &[meshPtr, instances] : m_ExtraInstances) totalInstancedCount += instances.size();
     if (totalInstancedCount > 0) {
         EnsureInstanceBufferCapacity(totalInstancedCount);
     }
@@ -192,6 +195,16 @@ void MeshRenderer::Render(entt::registry &registry, const Camera3D &camera, bool
                 DrawSingleEntity(registry, entity, commandBuffer, view, proj);
             }
         }
+    }
+    for (auto &[meshPtr, instances] : m_ExtraInstances) {
+        if (!meshPtr || instances.empty()) continue;
+        meshPtr->UploadToGPU(m_Engine);
+        DrawInstances(meshPtr, instances, commandBuffer);
+    }
+    m_ExtraInstances.clear();
+    if (!ghosts.empty()) {
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineToUse);
+        for (auto entity : ghosts) DrawSingleEntity(registry, entity, commandBuffer, view, proj);
     }
 }
 
@@ -216,17 +229,6 @@ void MeshRenderer::DrawSingleEntity(entt::registry &registry, entt::entity entit
     bool isBlockedGhost = isGhost && registry.get<GhostComponent>(entity).blocked;
 
     glm::vec4 baseTint = glm::vec4(1.0f);
-    if (registry.any_of<BeltComponent>(entity)) {
-        auto &belt = registry.get<BeltComponent>(entity);
-        if (belt.direction.x > 0.5f)
-            baseTint = glm::vec4(0.2f, 0.6f, 1.0f, 1.0f);
-        else if (belt.direction.x < -0.5f)
-            baseTint = glm::vec4(1.0f, 0.6f, 0.2f, 1.0f);
-        else if (belt.direction.z > 0.5f)
-            baseTint = glm::vec4(0.2f, 1.0f, 0.4f, 1.0f);
-        else
-            baseTint = glm::vec4(1.0f, 0.3f, 0.3f, 1.0f);
-    }
 
     if (meshComp.mesh->SubMeshes.empty()) {
         glm::mat4 model = transform.GetMatrix();
@@ -258,9 +260,6 @@ void MeshRenderer::DrawSingleEntity(entt::registry &registry, entt::entity entit
 
             if (isBlockedGhost) {
                 pushConstants.baseColor = glm::vec4(1.0f, 0.2f, 0.2f, 1.0f);
-            } else if (registry.any_of<BeltComponent>(entity)) {
-                pushConstants.baseColor = baseTint;
-                if (isGhost) pushConstants.baseColor.a = 0.4f;
             } else {
                 pushConstants.baseColor = (sub.materialIndex >= 0 && sub.materialIndex < (int)meshComp.mesh->Materials.size()) ? meshComp.mesh->Materials[sub.materialIndex].baseColor : glm::vec4(1.0f);
                 if (isGhost) pushConstants.baseColor.a = 0.4f;
@@ -560,6 +559,12 @@ void MeshRenderer::Shutdown() {
         vkDestroyPipelineLayout(device, m_PipelineLayout, nullptr);
     }
     if (m_InstancedPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, m_InstancedPipeline, nullptr);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        if (m_InstanceBuffer[i] != VK_NULL_HANDLE) vkDestroyBuffer(device, m_InstanceBuffer[i], nullptr);
+        if (m_InstanceBufferMemory[i] != VK_NULL_HANDLE) vkFreeMemory(device, m_InstanceBufferMemory[i], nullptr);
+        m_InstanceBuffer[i] = VK_NULL_HANDLE;
+        m_InstanceBufferMemory[i] = VK_NULL_HANDLE;
+    }
     if (m_InstancedPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, m_InstancedPipelineLayout, nullptr);
     // NEW — descriptor infrastructure
         if (m_TextureDescriptorPool != VK_NULL_HANDLE) {
@@ -775,23 +780,24 @@ void MeshRenderer::CreateInstancedPipeline() {
     vkDestroyShaderModule(m_Engine->GetDevice(), vertModule, nullptr);
 }
 void MeshRenderer::EnsureInstanceBufferCapacity(size_t instanceCount) {
-    if (instanceCount <= m_InstanceBufferCapacity) return;
+    const uint32_t f = m_Engine->GetCurrentFrameIndex();
+    if (instanceCount <= m_InstanceBufferCapacity[f]) return;
 
     VkDevice device = m_Engine->GetDevice();
 
-    if (m_InstanceBuffer != VK_NULL_HANDLE) {
-        m_Engine->QueueBufferDestruction(m_InstanceBuffer, m_InstanceBufferMemory);   // CHANGED — was WaitIdle + immediate destroy
+    if (m_InstanceBuffer[f] != VK_NULL_HANDLE) {
+        m_Engine->QueueBufferDestruction(m_InstanceBuffer[f], m_InstanceBufferMemory[f]);   // freed once no frame uses it
     }
 
-    size_t newCapacity = std::max(instanceCount, m_InstanceBufferCapacity * 2);
+    size_t newCapacity = std::max(instanceCount, m_InstanceBufferCapacity[f] * 2);
     VkDeviceSize bufferSize = newCapacity * sizeof(InstanceData);
 
     m_Engine->CreateBuffer(bufferSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        m_InstanceBuffer, m_InstanceBufferMemory);
-    vkMapMemory(device, m_InstanceBufferMemory, 0, bufferSize, 0, &m_InstanceBufferMapped);
+        m_InstanceBuffer[f], m_InstanceBufferMemory[f]);
+    vkMapMemory(device, m_InstanceBufferMemory[f], 0, bufferSize, 0, &m_InstanceBufferMapped[f]);
 
-    m_InstanceBufferCapacity = newCapacity;
+    m_InstanceBufferCapacity[f] = newCapacity;
 }
 
 void MeshRenderer::DrawInstancedGroup(entt::registry &registry, Mesh *mesh, const std::vector<entt::entity> &entities,
@@ -806,10 +812,14 @@ void MeshRenderer::DrawInstancedGroup(entt::registry &registry, Mesh *mesh, cons
         data.tintColor = glm::vec4(1.0f);
         instances.push_back(data);
     }
+    DrawInstances(mesh, instances, commandBuffer);
+}
 
+void MeshRenderer::DrawInstances(Mesh *mesh, const std::vector<InstanceData> &instances, VkCommandBuffer commandBuffer) {
+    const uint32_t frame = m_Engine->GetCurrentFrameIndex();
     size_t writeOffsetElements = m_InstanceBufferWriteOffset;
     size_t writeOffsetBytes = writeOffsetElements * sizeof(InstanceData);
-    memcpy(static_cast<char *>(m_InstanceBufferMapped) + writeOffsetBytes,
+    memcpy(static_cast<char *>(m_InstanceBufferMapped[frame]) + writeOffsetBytes,
            instances.data(), instances.size() * sizeof(InstanceData));
 
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InstancedPipeline);
@@ -817,7 +827,7 @@ void MeshRenderer::DrawInstancedGroup(entt::registry &registry, Mesh *mesh, cons
                             1, 1, &m_LightingDescriptorSets[m_Engine->GetCurrentFrameIndex()], 0, nullptr);
 
     VkDeviceSize instanceBufferOffset = writeOffsetBytes;
-    VkBuffer vertexBuffers[] = { mesh->vertexBuffer, m_InstanceBuffer };
+    VkBuffer vertexBuffers[] = { mesh->vertexBuffer, m_InstanceBuffer[frame] };
     VkDeviceSize offsets[] = { 0, instanceBufferOffset };
     vkCmdBindVertexBuffers(commandBuffer, 0, 2, vertexBuffers, offsets);
     vkCmdBindIndexBuffer(commandBuffer, mesh->indexBuffer, 0, VK_INDEX_TYPE_UINT32);

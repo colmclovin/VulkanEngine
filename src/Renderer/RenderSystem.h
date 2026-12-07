@@ -9,6 +9,7 @@
 #include "../World/DayNightCycle.h"
 #include "../Game/ChunkManager.h"
 #include "../Game/WorldState.h"
+#include "../Rendering/WorldOverlay.h"
 #include "../Rendering/Mesh.h"
 #include <functional>
 
@@ -73,6 +74,12 @@ public:
     ImGuiVulkanUtil *GetImGuiUtil() const;
     void SetSelectionRect(bool active, glm::vec2 a, glm::vec2 b) { m_SelActive = active; m_SelA = a; m_SelB = b; }
     FogTexture *GetFogTexture() const { return m_FogTexture.get(); }
+    // Arrows drawn for one frame (building ports while placing)
+    struct DebugArrow {
+        glm::vec3 from, to, color;
+    };
+    void SetFrameArrows(std::vector<DebugArrow> arrows) { m_FrameArrows = std::move(arrows); }
+    void SetCursorState(const CursorState &cursor) { m_Cursor = cursor; }
     //void SetUICallback(std::function<void()> cb) { m_UICallback = std::move(cb); }
     void SetPreRenderCallback(std::function<void(VkCommandBuffer)> cb) { m_PreRenderCallback = std::move(cb); }
     void SetUICallback(std::function<void()> cb) { m_UICallback = std::move(cb); }
@@ -111,6 +118,9 @@ private:
     std::unique_ptr<FogLayerRenderer> m_FogLayerRenderer;
     std::unique_ptr<FogTexture> m_FogTexture;
     std::unique_ptr<DebugUI> m_DebugUI;
+    std::vector<DebugArrow> m_FrameArrows;
+    CursorState m_Cursor;
+    void SubmitBeltItems(const FrameContext &ctx, const struct Frustum &frustum);
     bool m_initialized = false;
     bool m_SelActive = false;
     glm::vec2 m_SelA{}, m_SelB{};

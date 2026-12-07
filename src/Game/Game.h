@@ -14,6 +14,7 @@
 #include "WorldState.h"
 #include "NestManager.h"
 #include "GameHUD.h"
+#include "../Rendering/WorldOverlay.h"
 
 class VulkanEngine;
 class RenderSystem;
@@ -57,7 +58,9 @@ private:
     // --- Input ---
     void HandleInput(float deltaTime);
     void HandleIsoInput(float deltaTime);
-    void HandleRTSInput(const MouseRay &ray);
+    void HandleRTSInput(const MouseRay &ray, bool placing);
+    void HandleBuildingInput(const MouseRay &ray, float deltaTime, bool mouseOverUI, bool rtsMode);
+    glm::vec3 CursorGround(const MouseRay &ray);
     void HandleFreeFlyInput(float deltaTime);
     void HandleInteract(entt::entity machineTarget, const MouseRay &ray);
     void HandleHotbarInput();
@@ -126,8 +129,16 @@ private:
     entt::entity m_InspectedEntity = entt::null;
     static constexpr int HOTBAR_SIZE = 9;
     ItemId m_Hotbar[HOTBAR_SIZE] = { ItemId::Wood, ItemId::CopperOre, ItemId::IronOre, ItemId::Miner, ItemId::Furnace,
-                                     ItemId::Assembler, ItemId::Belt, ItemId::Inserter, ItemId::None };
+                                     ItemId::Assembler, ItemId::Belt, ItemId::Inserter, ItemId::PowerPole };
     ItemId m_SelectedItem = ItemId::None;
+
+    // Mouse: what's under it, right-button hold to pick up, the ground cell last clicked
+    CursorState m_Cursor;
+    entt::entity m_RmbTarget = entt::null;
+    float m_RmbHoldTime = 0.0f;
+    bool m_TileInfoOpen = false;
+    GridCoord m_InspectedCell{};
+    glm::vec3 m_LastGroundRayOrigin{ 0.0f }, m_LastGroundRayDir{ 0.0f }, m_LastGround{ 0.0f };
 
     // Free-fly mouse look
     bool m_FirstMouse = true;

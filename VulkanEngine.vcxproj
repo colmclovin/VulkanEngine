@@ -265,8 +265,10 @@
     <ClCompile Include="src\Rendering\TreeInstanceBufferPool.cpp" />
     <ClCompile Include="src\Systems\AnimationSystem.cpp" />
     <ClCompile Include="src\Systems\AssemblerSystem.cpp" />
-    <ClCompile Include="src\Systems\BeltRenderSystem.cpp" />
-    <ClCompile Include="src\Systems\BeltSystem.cpp" />
+    <ClCompile Include="src\Systems\BeltNetwork.cpp" />
+    <ClCompile Include="src\Systems\MachineIO.cpp" />
+    <ClCompile Include="src\Game\BuildingPorts.cpp" />
+    <ClCompile Include="src\Rendering\BeltMeshes.cpp" />
     <ClCompile Include="src\Systems\CombatSystem.cpp" />
     <ClCompile Include="src\Systems\DamageSystem.cpp" />
     <ClCompile Include="src\Systems\FurnaceSystem.cpp" />
@@ -276,7 +278,8 @@
     <ClCompile Include="src\Systems\MoveOrderSystem.cpp" />
     <ClCompile Include="src\Systems\PlacementSystem.cpp" />
     <ClCompile Include="src\Systems\PlayerAnimationSystem.cpp" />
-    <ClCompile Include="src\Systems\PowerSystem.cpp" />
+    <ClCompile Include="src\Systems\PowerNetwork.cpp" />
+    <ClCompile Include="src\Rendering\WorldOverlay.cpp" />
     <ClCompile Include="src\Systems\VictorySystem.cpp" />
     <ClCompile Include="src\Utils\GameSettings.cpp" />
     <ClCompile Include="src\Utils\GpuNoiseMatch.cpp" />
@@ -401,8 +404,10 @@
     <ClInclude Include="src\Rendering\Vertex.h" />
     <ClInclude Include="src\Systems\AnimationSystem.h" />
     <ClInclude Include="src\Systems\AssemblerSystem.h" />
-    <ClInclude Include="src\Systems\BeltRenderSystem.h" />
-    <ClInclude Include="src\Systems\BeltSystem.h" />
+    <ClInclude Include="src\Systems\BeltNetwork.h" />
+    <ClInclude Include="src\Systems\MachineIO.h" />
+    <ClInclude Include="src\Game\BuildingPorts.h" />
+    <ClInclude Include="src\Rendering\BeltMeshes.h" />
     <ClInclude Include="src\Systems\CombatSystem.h" />
     <ClInclude Include="src\Systems\DamageSystem.h" />
     <ClInclude Include="src\Systems\FurnaceSystem.h" />
@@ -412,7 +417,8 @@
     <ClInclude Include="src\Systems\MoveOrderSystem.h" />
     <ClInclude Include="src\Systems\PlacementSystem.h" />
     <ClInclude Include="src\Systems\PlayerAnimationSystem.h" />
-    <ClInclude Include="src\Systems\PowerSystem.h" />
+    <ClInclude Include="src\Systems\PowerNetwork.h" />
+    <ClInclude Include="src\Rendering\WorldOverlay.h" />
     <ClInclude Include="src\Systems\VictorySystem.h" />
     <ClInclude Include="src\Utils\GameSettings.h" />
     <ClInclude Include="src\Utils\GpuNoiseMatch.h" />

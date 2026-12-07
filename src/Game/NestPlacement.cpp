@@ -29,7 +29,7 @@ std::optional<NestSite> NestPlacement::GetNestInCell(int cx, int cz, int seed, g
 
 
     int biome = GpuNoiseMatch::DetermineBiome(pos.x, pos.y, (float)seed);
-    if (biome == BIOME_LAKE) return std::nullopt;
+    if (biome == BIOME_LAKE || biome == BIOME_MOUNTAINS) return std::nullopt;
 
    int tier = std::clamp((int)((dist - SAFE_RADIUS) / 600.0f), 0, 4);
     return NestSite{ cx, cz, pos, tier };

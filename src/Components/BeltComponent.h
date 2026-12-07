@@ -1,26 +1,26 @@
 #pragma once
 #include "../Game/ItemDatabase.h"
 #include <glm/glm.hpp>
+#include <vector>
 #include "../Helpers/GlmSerialization.h"
 
-
-struct BeltItem {
+// An item parked on a belt tile. Items normally live in BeltNetwork's transport lines; they're only written here
+// to save them, or to carry them across a network rebuild.
+struct BeltTileItem {
     ItemId item = ItemId::None;
-    float progress = 0.0f; // 0 = just entered this lane, 1 = ready to exit
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(BeltItem, item, progress)
+    float offset = 0.0f;   // 0 = tile entry edge, 1 = exit edge
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(BeltTileItem, item, offset)
 };
 
-struct BeltLane {
-    std::vector<BeltItem> queue;
-    int capacity = 2;
-    std::vector<entt::entity> itemEntities;   // NEW — parallel array, NOT serialized (rendering-only, rebuilt on load)
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(BeltLane, queue, capacity)   // unchanged — itemEntities excluded from serialization
-};
-
+// One belt tile (one grid cell). Movement is simulated per transport line by BeltNetwork, not per tile.
 struct BeltComponent {
-    glm::vec3 direction = glm::vec3(1, 0, 0);
-    float speed = 1.0f;
-    BeltLane leftLane;
-    BeltLane rightLane;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(BeltComponent, direction, speed, leftLane, rightLane)
+    glm::vec3 direction = glm::vec3(1, 0, 0);   // where items leave this tile (unit grid direction)
+    std::vector<BeltTileItem> items;
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(BeltComponent, direction, items)
+};
+
+// Placement preview of a belt tile (no BeltComponent, so the network ignores it)
+struct BeltGhostComponent {
+    glm::ivec2 in{ 1, 0 };    // travel direction entering the tile
+    glm::ivec2 out{ 1, 0 };   // travel direction leaving it
 };

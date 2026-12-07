@@ -10,6 +10,8 @@
 #include "../Game/PlaceableDatabase.h"
 #include "../Game/EntityFactory.h"
 #include "../Game/ResistancePresets.h"
+#include "../Game/BuildingPorts.h"
+#include "../Rendering/BeltMeshes.h"
 
 using json = nlohmann::json;
 
@@ -50,6 +52,8 @@ void SaveManager::SaveGame(const std::string &path, entt::registry &registry, en
         fogJson.push_back(buf);
     }
     j["fog"] = fogJson;
+
+    world.belts.WriteItemsToComponents(registry);   // belt items are saved on their tiles
 
     json entitiesJson = json::array();
     auto view = registry.view<TransformComponent>();
@@ -104,6 +108,7 @@ void SaveManager::SaveGame(const std::string &path, entt::registry &registry, en
         entitiesJson.push_back(entityJson);
     }
     j["entities"] = entitiesJson;
+    BeltNetwork::ClearComponentItems(registry);
 
     json unitsJson = json::array();
     auto uv = registry.view<UnitTypeComponent, TransformComponent, HealthComponent, TeamComponent>();
@@ -199,8 +204,7 @@ bool SaveManager::LoadGame(const std::string &path, entt::registry &registry, en
             if (mesh) registry.emplace<MeshComponent>(entity, mesh);
         } else if (type == "Belt") {
             registry.emplace<BeltComponent>(entity, entityJson["data"].get<BeltComponent>());
-            auto mesh = ItemDatabase::GetWorldMesh(ItemId::Belt, engine, meshRenderer);
-            if (mesh) registry.emplace<MeshComponent>(entity, mesh);
+            registry.emplace<MeshComponent>(entity, MeshComponent{ BeltMeshes::Get(BeltMeshes::Shape::Straight) });   // shape fixed by the belt network
         } else if (type == "Inserter") {
             registry.emplace<InserterComponent>(entity, entityJson["data"].get<InserterComponent>());
             auto mesh = ItemDatabase::GetWorldMesh(ItemId::Inserter, engine, meshRenderer);
@@ -240,6 +244,7 @@ bool SaveManager::LoadGame(const std::string &path, entt::registry &registry, en
             registry.emplace_or_replace<TeamComponent>(entity, TeamComponent{ static_cast<uint8_t>(entityJson.value("team", 0)) });
             auto coveredCells = PlacementGrid::GetCoveredCells(pos, def->footprintHalfExtents, settings.terrain.cellSize);
             world.placementGrid.RegisterArea(coveredCells, entity);
+            BuildingPorts::Attach(registry, entity, ItemDatabase::FromString(type), settings.terrain.cellSize);
         }
     }
 

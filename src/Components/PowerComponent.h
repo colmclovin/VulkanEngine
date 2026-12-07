@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "../Game/ItemDatabase.h"
 #include "../Helpers/GlmSerialization.h"
 
@@ -13,13 +13,13 @@ struct PowerGeneratorComponent {
 };
 
 struct PowerPoleComponent {
-    float radius = 8.0f; // world units
+    float radius = 8.0f; // unused: reach/supply ranges live in PowerNetwork (kept so old saves load)
     NLOHMANN_DEFINE_TYPE_INTRUSIVE(PowerPoleComponent, radius)
 };
 
 struct PowerConsumerComponent {
     float powerRequired = 5.0f; // should match FurnaceComponent::powerUsage for this entity
-    bool isPowered = false; // updated each frame by PowerSystem
+    bool isPowered = false; // updated each frame by PowerNetwork
     bool wantsPower = false;
     NLOHMANN_DEFINE_TYPE_INTRUSIVE(PowerConsumerComponent, powerRequired, isPowered, wantsPower)
 };

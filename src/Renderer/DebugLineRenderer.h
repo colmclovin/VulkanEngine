@@ -30,7 +30,10 @@ private:
     VkPipeline m_Pipeline = VK_NULL_HANDLE;
     VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
     std::vector<DebugLineVertex> m_Lines;
-    VkBuffer m_VertexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory m_VertexBufferMemory = VK_NULL_HANDLE;
-    size_t m_BufferCapacity = 0;
+    // One persistently mapped buffer per frame in flight: the GPU may still be drawing last frame's lines
+    static constexpr int FRAMES = 2;
+    VkBuffer m_VertexBuffer[FRAMES]{};
+    VkDeviceMemory m_VertexBufferMemory[FRAMES]{};
+    void *m_Mapped[FRAMES]{};
+    size_t m_BufferCapacity[FRAMES]{};
 };

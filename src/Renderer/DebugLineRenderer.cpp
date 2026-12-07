@@ -3,6 +3,8 @@
 #include "../Engine/VulkanEngine.h"
 #include "../Game/Camera3D.h"
 #include <stdexcept>
+#include <algorithm>
+#include <cstring>
 
 DebugLineRenderer::DebugLineRenderer(VulkanEngine *engine) : m_Engine(engine) {}
 
@@ -149,23 +151,18 @@ void DebugLineRenderer::AddBox(glm::vec3 min, glm::vec3 max, glm::vec3 color) {
 void DebugLineRenderer::Render(const Camera3D &camera, float aspect) {
     if (m_Lines.empty()) return;
 
+    const uint32_t f = m_Engine->GetCurrentFrameIndex() % FRAMES;
     VkDeviceSize requiredSize = m_Lines.size() * sizeof(DebugLineVertex);
-    if (requiredSize > m_BufferCapacity) {
-        // (Re)allocate a host-visible buffer sized to fit — simplest approach for a debug tool, not perf-critical.
-        if (m_VertexBuffer != VK_NULL_HANDLE) {
-            vkDestroyBuffer(m_Engine->GetDevice(), m_VertexBuffer, nullptr);
-            vkFreeMemory(m_Engine->GetDevice(), m_VertexBufferMemory, nullptr);
-        }
-        m_Engine->CreateBuffer(requiredSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+    if (requiredSize > m_BufferCapacity[f]) {
+        if (m_VertexBuffer[f] != VK_NULL_HANDLE) m_Engine->QueueBufferDestruction(m_VertexBuffer[f], m_VertexBufferMemory[f]);   // freed once no frame uses it
+        VkDeviceSize size = std::max<VkDeviceSize>(requiredSize, m_BufferCapacity[f] * 2);
+        m_Engine->CreateBuffer(size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                               m_VertexBuffer, m_VertexBufferMemory);
-        m_BufferCapacity = requiredSize;
+                               m_VertexBuffer[f], m_VertexBufferMemory[f]);
+        vkMapMemory(m_Engine->GetDevice(), m_VertexBufferMemory[f], 0, size, 0, &m_Mapped[f]);
+        m_BufferCapacity[f] = size;
     }
-
-    void *data;
-    vkMapMemory(m_Engine->GetDevice(), m_VertexBufferMemory, 0, requiredSize, 0, &data);
-    memcpy(data, m_Lines.data(), requiredSize);
-    vkUnmapMemory(m_Engine->GetDevice(), m_VertexBufferMemory);
+    memcpy(m_Mapped[f], m_Lines.data(), requiredSize);
 
     VkCommandBuffer cmd = m_Engine->GetCurrentCommandBuffer();
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Pipeline);
@@ -179,16 +176,19 @@ void DebugLineRenderer::Render(const Camera3D &camera, float aspect) {
     glm::mat4 viewProj = camera.GetProjectionMatrix(aspect) * camera.GetActiveViewMatrix();
     vkCmdPushConstants(cmd, m_PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &viewProj);
 
-    VkBuffer buffers[] = { m_VertexBuffer };
+    VkBuffer buffers[] = { m_VertexBuffer[f] };
     VkDeviceSize offsets[] = { 0 };
     vkCmdBindVertexBuffers(cmd, 0, 1, buffers, offsets);
     vkCmdDraw(cmd, static_cast<uint32_t>(m_Lines.size()), 1, 0, 0);
 }
 
 void DebugLineRenderer::Shutdown() {
-    if (m_VertexBuffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(m_Engine->GetDevice(), m_VertexBuffer, nullptr);
-        vkFreeMemory(m_Engine->GetDevice(), m_VertexBufferMemory, nullptr);
+    for (int i = 0; i < FRAMES; i++) {
+        if (m_VertexBuffer[i] != VK_NULL_HANDLE) {
+            vkDestroyBuffer(m_Engine->GetDevice(), m_VertexBuffer[i], nullptr);
+            vkFreeMemory(m_Engine->GetDevice(), m_VertexBufferMemory[i], nullptr);
+        }
+        m_VertexBuffer[i] = VK_NULL_HANDLE;
     }
     vkDestroyPipeline(m_Engine->GetDevice(), m_Pipeline, nullptr);
     vkDestroyPipelineLayout(m_Engine->GetDevice(), m_PipelineLayout, nullptr);
